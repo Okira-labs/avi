@@ -151,6 +151,7 @@ public final class RepositoryStore: Identifiable {
         get { proposalUnseen && hasPendingAgentProposal }
         set { proposalUnseen = newValue }
     }
+
     private var proposalUnseen = false
     /// Whether anything an agent sent is still waiting here: its commit in the
     /// field or preview card, its planned commits, or its tags.
@@ -160,6 +161,7 @@ public final class RepositoryStore: Identifiable {
             || !tagProposals.isEmpty
             || commitPlan.drafts.contains { $0.source.isAgent }
     }
+
     /// The single agent proposal currently staged into the commit field.
     public internal(set) var fieldProposal: FieldProposal?
     /// Tags Commit 1 creates once it is made: from an agent's proposal in the

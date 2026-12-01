@@ -52,7 +52,7 @@ struct DiffChangeOverviewTests {
         let overview = try #require(scroll.changeOverview)
         let text = try #require(scroll.documentView as? NSTextView)
         let layout = try #require(text.layoutManager)
-        layout.ensureLayout(for: try #require(text.textContainer))
+        try layout.ensureLayout(for: #require(text.textContainer))
         let marks = overview.markRects()
         #expect(marks.map { $0.kind } == [.deletion, .addition])
         let document = try #require(scroll.document)
@@ -70,7 +70,7 @@ struct DiffChangeOverviewTests {
         NativeDiffTextView.updateDocument(Self.diff(Array(repeating: .context, count: 2000) + [.addition]), in: scroll)
         let overview = try #require(scroll.changeOverview)
         let text = try #require(scroll.documentView as? NSTextView)
-        text.layoutManager?.ensureLayout(for: try #require(text.textContainer))
+        try text.layoutManager?.ensureLayout(for: #require(text.textContainer))
         let marks = overview.markRects()
         #expect(marks.count == 1)
         let mark = try #require(marks.first)
@@ -84,7 +84,7 @@ struct DiffChangeOverviewTests {
         NativeDiffTextView.updateDocument(Self.diff([.deletion, .deletion, .deletion, .context, .addition, .addition, .addition]), in: scroll)
         let overview = try #require(scroll.changeOverview)
         let text = try #require(scroll.documentView as? NSTextView)
-        text.layoutManager?.ensureLayout(for: try #require(text.textContainer))
+        try text.layoutManager?.ensureLayout(for: #require(text.textContainer))
         let marks = overview.markRects()
         let bitmap = try #require(overview.bitmapImageRepForCachingDisplay(in: overview.bounds))
         overview.cacheDisplay(in: overview.bounds, to: bitmap)
@@ -114,8 +114,12 @@ struct DiffChangeOverviewTests {
         var old = 0
         var new = 0
         let lines: [DiffLine] = kinds.enumerated().map { index, kind in
-            if kind == .context || kind == .deletion { old += 1 }
-            if kind == .context || kind == .addition { new += 1 }
+            if kind == .context || kind == .deletion {
+                old += 1
+            }
+            if kind == .context || kind == .addition {
+                new += 1
+            }
             return DiffLine(
                 id: index, kind: kind, text: kind == .noNewline ? "No newline at end of file" : "line \(index)",
                 oldLineNumber: kind == .addition || kind == .noNewline ? nil : old,

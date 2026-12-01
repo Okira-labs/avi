@@ -264,7 +264,7 @@ struct AgentProposalTests {
         #expect(!store.hasUnseenProposal)
     }
 
-    @Test func yourOwnDraftsAreNotAProposal() async throws {
+    @Test func yourOwnDraftsAreNotAProposal() async {
         let (store, _) = await store([modified("a.swift")])
         store.hasUnseenProposal = true
         store.commitPlan = CommitPlan(drafts: [CommitDraft(message: "mine", files: ["a.swift"], source: .manual)])

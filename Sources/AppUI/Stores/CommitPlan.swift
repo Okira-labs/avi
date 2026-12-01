@@ -26,7 +26,9 @@ public enum DraftSource: Hashable, Sendable {
     }
 
     public var isAgent: Bool {
-        if case .agent = self { return true }
+        if case .agent = self {
+            return true
+        }
         return false
     }
 
