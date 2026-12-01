@@ -147,6 +147,9 @@ struct CharacterDiffTests {
         #expect(remaining == WordDiff.documentComparisonWork - 1)
     }
 
+    /// Main actor: `NativeDiffTextView` inherits SwiftUI's `@preconcurrency`
+    /// isolation, so calling it from a test thread traps at runtime.
+    @MainActor
     @Test func linesMarkNothingInsideALine() {
         #expect(WordDiff.changes(old: "value1", new: "value2", granularity: .lines) == nil)
         let diff = FileDiff(hunks: [
