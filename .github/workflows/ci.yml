@@ -43,8 +43,10 @@ jobs:
 
   lint:
     name: lint
-    # SwiftFormat needs no Apple SDK, so the official Linux image runs it.
-    runs-on: ubuntu-latest
+    # SwiftFormat needs no Apple SDK, so the official Linux image runs it on
+    # the Okira-labs organization runners. Fork PRs stay on GitHub-hosted
+    # Linux: their code must never reach the privileged self-hosted pool.
+    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || 'okira-labs' }}
     timeout-minutes: 10
     steps:
       - name: Check out
