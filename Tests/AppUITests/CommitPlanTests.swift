@@ -244,14 +244,15 @@ struct AgentProposalTests {
     }
 
     @Test func committingTheProposalEndsTheSignalUnseen() async throws {
-        let (store, _) = await store([modified("a.swift")])
+        let (store, _) = await store([modified("a.swift"), modified("b.swift")])
         store.workspaceSelection = .allCommits
         _ = try await store.receiveProposal(proposal([("feat: a", ["a.swift"])]), revealPlan: false)
         #expect(store.hasUnseenProposal)
         #expect(await store.commit())
         // Nothing waits any more, so the tab and Dock stop announcing it.
         #expect(!store.hasUnseenProposal)
-        _ = try await store.receiveProposal(proposal([("feat: b", ["a.swift"])]), revealPlan: false)
+        // a.swift is committed now, so the next proposal names a file still changed.
+        _ = try await store.receiveProposal(proposal([("feat: b", ["b.swift"])]), revealPlan: false)
         #expect(store.hasUnseenProposal)
     }
 
