@@ -398,10 +398,21 @@ final class DiffScrollView: NSScrollView {
         let width = min(DiffChangeOverview.width, max(0, area.width - insets.right))
         area.origin.x = area.maxX - insets.right - width
         area.size.width = width
+        keepChangeOverviewBelowScroller(changeOverview)
         let frame = convert(area, from: contentView)
         guard changeOverview.frame != frame else { return }
         changeOverview.frame = frame
         changeOverview.needsDisplay = true
+    }
+
+    /// AppKit can restack the scrollers when it tiles (seen with the legacy
+    /// style), which would leave the strip above the scroller's knob.
+    private func keepChangeOverviewBelowScroller(_ overview: DiffChangeOverview) {
+        guard let scroller = verticalScroller,
+              let scrollerIndex = subviews.firstIndex(where: { $0 === scroller }),
+              let overviewIndex = subviews.firstIndex(where: { $0 === overview }),
+              overviewIndex > scrollerIndex else { return }
+        addSubview(overview, positioned: .below, relativeTo: scroller)
     }
 
     /// Whether the next document should keep the scroll position, once.
