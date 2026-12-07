@@ -164,7 +164,7 @@ public final class AgentBridge {
         }
         switch request.method {
         case .status:
-            return status(request.params)
+            return await status(request.params)
         case .open:
             return await open(request.params)
         case .propose:
@@ -172,12 +172,18 @@ public final class AgentBridge {
         }
     }
 
-    private func status(_ params: AgentParams) -> AgentResponse {
+    private func status(_ params: AgentParams) async -> AgentResponse {
         var result = AgentResult(app: appInfo, repositories: openRepositories.compactMap(Self.status(of:)))
         if let repo = params.repo {
             let root = URL(fileURLWithPath: repo)
-            result.repo = store(at: root).flatMap(Self.status(of:))
-                ?? AgentRepoStatus(path: Self.canonicalPath(root), open: false)
+            if let open = store(at: root).flatMap(Self.status(of:)) {
+                result.repo = open
+            } else {
+                let path = Self.canonicalPath(root)
+                var closed = AgentRepoStatus(path: path, open: false)
+                closed.worktreeOf = await repository(withWorktreeAt: path)?.store.root.map(Self.canonicalPath)
+                result.repo = closed
+            }
         }
         return .success(result)
     }
@@ -320,11 +326,17 @@ public final class AgentBridge {
                 return .success((session, store))
             }
         }
-        guard let session = liveSessions.first else {
+        guard let firstSession = liveSessions.first else {
             return .failure(AgentErrorBody(code: .noWindow, message: "Avi has no open window yet."))
         }
         let path = Self.canonicalPath(root)
-        guard isKnownRepository(path) else {
+        let session: WorkspaceSession
+        if let sibling = await repository(withWorktreeAt: path) {
+            // Joins its repository's tab, in the window that has it.
+            session = sibling.session
+        } else if isKnownRepository(path) {
+            session = firstSession
+        } else {
             pendingApproval = OpenApproval(
                 path: Self.displaySafe(path, limit: 300),
                 requester: Self.displaySafe(requester, limit: 40),
@@ -342,6 +354,31 @@ public final class AgentBridge {
             return .failure(AgentErrorBody(code: .notARepository, message: "\(root.path) is not a Git repository."))
         }
         return .success((session, store))
+    }
+
+    /// The open repository that has a worktree at `path`. A worktree runs Git
+    /// with its repository's config and hooks, so it is as trusted as the
+    /// repository you opened, on two conditions: Git in that repository lists
+    /// it right now (so a worktree added a moment ago counts), and the
+    /// folder's `.git` still points into that repository, since whoever works
+    /// in the folder could point it at a git dir with config of their own.
+    private func repository(withWorktreeAt path: String) async -> (session: WorkspaceSession, store: RepositoryStore)? {
+        var asked: Set<String> = []
+        for session in liveSessions {
+            for store in session.repositories {
+                guard let root = store.root, let commonDir = store.location?.commonDir,
+                      asked.insert(WorkspaceSession.tabID(of: store)).inserted
+                else { continue }
+                // A repository Git cannot list worktrees for vouches for none,
+                // which leaves the decision to you.
+                guard let worktrees = try? await store.git.worktrees(in: root) else { continue }
+                let listed = worktrees.contains { !$0.isBare && !$0.isPrunable && Self.canonicalPath($0.path) == path }
+                if listed, RepositoryStore.usesGitDir(URL(fileURLWithPath: path, isDirectory: true), commonDir: commonDir) {
+                    return (session, store)
+                }
+            }
+        }
+        return nil
     }
 
     /// Whether this window shows approval prompts, so only one window asks.

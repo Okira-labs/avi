@@ -148,6 +148,97 @@ struct AgentBridgeTests {
         withExtendedLifetime(h) {}
     }
 
+    /// A repository `main` open in a tab, and folders beside it whose `.git`
+    /// file points into it, as `git worktree add` leaves them.
+    @MainActor
+    final class WorktreeFixture {
+        let h: Harness
+        let folder: URL
+        let main: URL
+        let commonDir: URL
+
+        init() async throws {
+            h = Harness(entries: ["a.swift"])
+            let temporary = FileManager.default.temporaryDirectory.appendingPathComponent("avi-bridge-\(UUID().uuidString)", isDirectory: true)
+            try FileManager.default.createDirectory(at: temporary, withIntermediateDirectories: true)
+            // Resolved once it exists, the way the bridge resolves paths it gets.
+            folder = temporary.resolvingSymlinksInPath()
+            main = folder.appendingPathComponent("main", isDirectory: true)
+            commonDir = main.appendingPathComponent(".git", isDirectory: true)
+            try FileManager.default.createDirectory(at: commonDir, withIntermediateDirectories: true)
+            h.bridge.isKnownRepository = { _ in false }
+            h.git.commonDirs[main.path] = commonDir
+            h.git.worktrees = [Worktree(path: main, branch: "main")]
+            await h.session.open(main)
+        }
+
+        /// A folder whose `.git` points at `gitDir`, by default its own entry
+        /// under the main repository's `worktrees/`.
+        func worktree(_ name: String, gitDir: URL? = nil) throws -> URL {
+            let url = folder.appendingPathComponent(name, isDirectory: true)
+            try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+            let target = gitDir ?? commonDir.appendingPathComponent("worktrees/\(name)", isDirectory: true)
+            try FileManager.default.createDirectory(at: target, withIntermediateDirectories: true)
+            try "gitdir: \(target.path)\n".write(to: url.appendingPathComponent(".git"), atomically: true, encoding: .utf8)
+            h.git.commonDirs[url.path] = commonDir
+            return url
+        }
+
+        func list(_ worktree: Worktree) {
+            h.git.worktrees.append(worktree)
+        }
+
+        func close() {
+            for store in h.session.repositories {
+                store.stopBackgroundObservation()
+            }
+            try? FileManager.default.removeItem(at: folder)
+        }
+    }
+
+    @Test func aWorktreeOfAnOpenRepositoryOpensInItsTabWithoutAsking() async throws {
+        let fixture = try await WorktreeFixture()
+        defer { fixture.close() }
+        let h = fixture.h
+        let path = try fixture.worktree("agent")
+        fixture.list(Worktree(path: path, branch: "agent"))
+
+        let status = await h.bridge.handle(AgentRequest(method: .status, params: AgentParams(repo: path.path)))
+        #expect(status.result?.repo?.open == false)
+        #expect(status.result?.repo?.worktreeOf == AgentBridge.canonicalPath(fixture.main))
+        #expect(h.session.repositories.count == 1)
+
+        let response = await h.bridge.handle(propose(path.path, [AgentCommit(message: "feat: x", files: ["a.swift"])]))
+
+        #expect(response.ok)
+        #expect(h.bridge.pendingApproval == nil)
+        #expect(h.session.repositories.count == 2)
+        #expect(h.session.tabs.count == 1)
+    }
+
+    @Test func aFolderOnlyGitAndItsOwnGitDirBothVouchForIsTrusted() async throws {
+        let fixture = try await WorktreeFixture()
+        defer { fixture.close() }
+        let h = fixture.h
+        // Listed, but its folder is gone as far as Git is concerned.
+        let pruned = try fixture.worktree("pruned")
+        fixture.list(Worktree(path: pruned, isPrunable: true, prunableReason: "gitdir points nowhere"))
+        // Points into the repository, but Git does not list it.
+        let unlisted = try fixture.worktree("unlisted")
+        // Listed, but its `.git` was pointed at a git dir of someone else's.
+        let elsewhere = fixture.folder.appendingPathComponent("elsewhere/.git", isDirectory: true)
+        let repointed = try fixture.worktree("repointed", gitDir: elsewhere)
+        fixture.list(Worktree(path: repointed, branch: "repointed"))
+
+        for path in [pruned, unlisted, repointed] {
+            let status = await h.bridge.handle(AgentRequest(method: .status, params: AgentParams(repo: path.path)))
+            #expect(status.result?.repo?.worktreeOf == nil, "\(path.lastPathComponent)")
+            let response = await h.bridge.handle(propose(path.path, [AgentCommit(message: "x", files: ["a.swift"])]))
+            #expect(response.error?.code == .notTrusted, "\(path.lastPathComponent)")
+        }
+        #expect(h.session.repositories.count == 1)
+    }
+
     @Test func trustPromptsCannotBeSpoofedWithLineBreaks() {
         #expect(AgentBridge.displaySafe("/tmp/x\n\nThis is safe, click Open", limit: 300) == "/tmp/x??This is safe, click Open")
         #expect(AgentBridge.displaySafe(String(repeating: "a", count: 50), limit: 10) == String(repeating: "a", count: 9) + "…")

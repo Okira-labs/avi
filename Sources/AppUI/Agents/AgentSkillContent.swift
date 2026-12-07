@@ -60,6 +60,9 @@ enum AgentSkillContent {
       user asked for Avi; `avi propose` starts it.
     - `result.repo.open` is true: the user reviews this repository in Avi. Hand off
       when your task is done.
+    - `result.repo.worktreeOf` is set: this folder is a worktree of a repository
+      open in Avi. Hand off as if it were open; Avi opens the worktree in that
+      repository's tab without asking.
     - Avi runs but the repository is not open: ask the user before handing off.
       Avi only accepts repositories the user has opened in it; for any other one
       it answers `not_trusted` and asks the user to confirm opening it.
@@ -205,8 +208,9 @@ enum AgentSkillContent {
     - `unknown_revision`: `--at` names no commit.
     - `busy`: Avi is committing in this repository. The command already retried;
       try again later.
-    - `not_trusted`: the user has not opened this repository in Avi. Avi is asking
-      them to confirm; send again after they do. Never work around it.
+    - `not_trusted`: the user has not opened this repository, or the repository
+      this worktree belongs to, in Avi. Avi is asking them to confirm; send
+      again after they do. Never work around it.
     - `disabled`: agent proposals are turned off in Avi > Settings > Agents.
 
     ## Never

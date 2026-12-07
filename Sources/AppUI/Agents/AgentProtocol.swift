@@ -199,6 +199,9 @@ public struct AgentRepoStatus: Codable, Equatable, Sendable {
     public var drafts: [AgentPendingDraft]?
     /// Tags proposed for commits that already exist.
     public var tags: [AgentPendingTag]?
+    /// For a folder that is not open: the open repository it is a worktree
+    /// of. A proposal opens it there without asking you first.
+    public var worktreeOf: String?
 }
 
 /// A pending commit and who proposed it.

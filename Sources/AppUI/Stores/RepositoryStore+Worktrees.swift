@@ -92,7 +92,12 @@ extension RepositoryStore {
     /// untracked folder whose `.git` file points into our common dir.
     func isLinkedWorktreeEntry(_ entry: FileStatus) -> Bool {
         guard entry.isUntracked, entry.path.hasSuffix("/"), let root, let commonDir = location?.commonDir else { return false }
-        let folder = root.appendingPathComponent(entry.path, isDirectory: true)
+        return Self.isLinkedWorktree(root.appendingPathComponent(entry.path, isDirectory: true), of: commonDir)
+    }
+
+    /// Whether `folder`'s `.git` file points into `commonDir`'s `worktrees/`,
+    /// so Git run there reads that repository's config and nothing else.
+    static func isLinkedWorktree(_ folder: URL, of commonDir: URL) -> Bool {
         guard let text = try? String(contentsOf: folder.appendingPathComponent(".git"), encoding: .utf8),
               let line = text.split(separator: "\n").first, line.hasPrefix("gitdir:")
         else { return false }
@@ -100,6 +105,18 @@ extension RepositoryStore {
         let gitDir = target.hasPrefix("/") ? URL(fileURLWithPath: target) : folder.appendingPathComponent(target)
         let worktrees = commonDir.appendingPathComponent("worktrees").resolvingSymlinksInPath().standardizedFileURL.path
         return gitDir.resolvingSymlinksInPath().standardizedFileURL.path.hasPrefix(worktrees + "/")
+    }
+
+    /// Whether Git run in `folder` uses `commonDir`: its main worktree, whose
+    /// `.git` is that folder, or a linked worktree pointing into it.
+    static func usesGitDir(_ folder: URL, commonDir: URL) -> Bool {
+        let dotGit = folder.appendingPathComponent(".git")
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: dotGit.path, isDirectory: &isDirectory) else { return false }
+        if isDirectory.boolValue {
+            return dotGit.resolvingSymlinksInPath().standardizedFileURL.path == commonDir.resolvingSymlinksInPath().standardizedFileURL.path
+        }
+        return isLinkedWorktree(folder, of: commonDir)
     }
 }
 

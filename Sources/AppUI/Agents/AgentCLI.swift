@@ -545,7 +545,13 @@ extension AgentCLI {
             default:
                 lines.append("Avi \(result.app.version) is running.")
                 if let repo = result.repo {
-                    lines.append(repo.open ? "\(repo.path): open\(repo.branch.map { " on \($0)" } ?? "")" : "\(repo.path): not open in Avi")
+                    if repo.open {
+                        lines.append("\(repo.path): open\(repo.branch.map { " on \($0)" } ?? "")")
+                    } else if let main = repo.worktreeOf {
+                        lines.append("\(repo.path): a worktree of \(main), which is open in Avi; a proposal opens it there")
+                    } else {
+                        lines.append("\(repo.path): not open in Avi")
+                    }
                     for draft in repo.drafts ?? [] {
                         lines.append("  pending: \(draft.subject.isEmpty ? "(no message)" : draft.subject) [\(draft.agent ?? draft.source)]")
                     }
