@@ -64,7 +64,9 @@ struct ChangeListView: View {
             }
         }
         // Keep the highlight where the store's selection is: here, or in the stack.
-        .onChange(of: store.selectedPath) { _, _ in
+        // Initial too: a selection made before the list first renders would
+        // otherwise never reach it, and Cmd+Shift+D would find nothing to discard.
+        .onChange(of: store.selectedPath, initial: true) { _, _ in
             syncHighlight()
         }
         .onChange(of: store.selectedDiffSource) { _, _ in
