@@ -6,6 +6,11 @@ All notable changes to Avi are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.10.8] - 2026-12-07
+
+### Added
+- Agents can hand off work from a worktree of a repository you have open in Avi, such as one an agent made for its own session. Avi opens the worktree in the repository's tab instead of answering `not_trusted` and asking you first. It trusts a folder only when Git, asked in the open repository, lists it as one of its worktrees and the folder's `.git` still points into that repository. `avi status` reports such a folder with `worktreeOf`, and the `avi` skill tells agents to hand off there.
+
 ## [0.10.7] - 2026-11-27
 
 ### Added

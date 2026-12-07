@@ -34,10 +34,13 @@ Avi; agents never commit or push.
    `/Applications/Avi.app/Contents/MacOS/Avi --cli skill install`.
 
 2. Open each repository the agents work in once in Avi. Agents can only use
-   repositories you have opened in Avi (open tabs and the recent list). For
-   any other repository Avi answers `not_trusted` and asks you to confirm
-   opening it, because opening a repository runs Git in it, and a repository's
-   config can make Git run other programs.
+   repositories you have opened in Avi (open tabs and the recent list), and
+   the worktrees of a repository open in a tab: Git, asked in that repository,
+   must list the folder as one of its worktrees, and the folder's `.git` must
+   still point into that repository. Avi opens such a worktree in the
+   repository's tab. For any other repository Avi answers `not_trusted`
+   and asks you to confirm opening it, because opening a repository runs Git
+   in it, and a repository's config can make Git run other programs.
 
 3. Codex only: its sandbox must let `avi` reach Avi's socket. Either set
    `[sandbox_workspace_write] network_access = true` in `~/.codex/config.toml`,
@@ -242,7 +245,7 @@ one JSON request on one line and reads one JSON line back:
 
 ```text
 {"v":1,"method":"propose","params":{"repo":"/abs/worktree","agent":"Codex","session":"t1","commits":[{"message":"...","files":["a.swift"]}]}}
-{"v":1,"ok":true,"result":{"app":{"version":"0.10.7"},"placement":"plan","commits":1,"staged":[],"notes":[],"repo":{...}}}
+{"v":1,"ok":true,"result":{"app":{"version":"0.10.8"},"placement":"plan","commits":1,"staged":[],"notes":[],"repo":{...}}}
 ```
 
 Methods are `status`, `open`, and `propose`. `propose` accepts optional
@@ -253,7 +256,9 @@ with an optional `tag`, or a top-level `tag` without commits. Its result lists
 the tags Avi will create in `tags`; an Avi from before tags leaves `tags` out
 and ignores them. `status` lists open repositories, their counts, the
 commit-field proposal, pending drafts with their agent, session, and tags, and
-the tags waiting in banners. Failures carry `error.code`:
+the tags waiting in banners. For a folder that is not open but is a worktree
+of an open repository, `repo.worktreeOf` names that repository, and a
+proposal opens the worktree without asking. Failures carry `error.code`:
 
 | Code | Meaning |
 | ---- | ------- |
@@ -277,7 +282,8 @@ socket) and `blocked` (a sandbox or permissions refused the connection).
 
 - The socket is mode `0600`, and Avi checks each peer's user ID, so only your
   own processes can connect.
-- A proposal can open a repository you already trust, stage the files it
+- A proposal can open a repository you already trust, or a worktree that
+  Git in a repository open in Avi lists as its own, stage the files it
   names, fill a commit message, and create drafts. It cannot commit, tag,
   push, or run a command: a proposed tag is created only when you commit or
   click Create Tag. Paths reach Git as literal pathspecs, and tag names must
