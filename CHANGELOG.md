@@ -6,12 +6,10 @@ All notable changes to Avi are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-10
+
 ### Added
 - Agents can split one file across several planned commits, down to single characters: every commit but the last gives the file's content in that commit (`content`, or `contentFile` that `avi` reads), and the last takes the rest. Changes marks each piece "1/2", "2/2" and shows what it adds, **Remove This Part** hands a piece's changes to the next one, and Avi builds such commits in a private index, so your index and working tree stay as they are. **Write Message** writes from the commit's own piece; the AI's Revise, Split, and Rethink stay off for commits that hold a split file.
-
-## [0.10.9] - 2026-12-10
-
-### Added
 - New pull and merge requests can be assigned to you: turn on **Assign to me** under Settings > Git > Pull Requests, off by default, and the Push sheet starts with the switch on. Avi passes `--assignee=@me` to `gh` or `glab`, or assigns whoever your token belongs to.
 - GitLab merge requests can squash their commits when merged: **Squash commits** under Settings > Git > Pull Requests is **Project default**, which leaves it to the project as before, **Off**, **On**, or **Ask in the Push sheet**, which adds a switch for each request. GitHub picks how to merge only when the request is merged, so the setting does not apply there.
 
