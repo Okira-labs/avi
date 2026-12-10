@@ -2,5 +2,5 @@
 import Testing
 
 @Test func versionIsSet() {
-    #expect(GitKit.version == "0.10.8")
+    #expect(GitKit.version == "0.10.9")
 }
