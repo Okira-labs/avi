@@ -19,6 +19,8 @@ public final class FakeGitProvider: GitProviding, @unchecked Sendable {
     public var trackedPaths: [String] = []
     /// Makes `trackedPaths(in:)` fail, as a cancelled lookup does.
     public var trackedPathsError: (any Error)?
+    /// Filters passed to the filtered `history`, in call order.
+    public private(set) var historyFilters: [HistoryFilter] = []
 
     /// Recorded calls for batched staging assertions in tests.
     public private(set) var stagePathsCalls: [[String]] = []
@@ -131,8 +133,9 @@ public final class FakeGitProvider: GitProviding, @unchecked Sendable {
         Array(commits.prefix(limit))
     }
 
-    public func history(in _: URL, limit: Int, filter _: HistoryFilter) async throws -> [CommitSummary] {
-        Array(commits.prefix(limit))
+    public func history(in _: URL, limit: Int, filter: HistoryFilter) async throws -> [CommitSummary] {
+        historyFilters.append(filter)
+        return Array(commits.prefix(limit))
     }
 
     public func refs(in _: URL) async throws -> RepositoryRefs {

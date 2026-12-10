@@ -42,6 +42,30 @@ struct PullRequestServiceTests {
         #expect(PullRequestService.cliEnvironment(for: github)["GH_PROMPT_DISABLED"] == "1")
     }
 
+    @Test func assigningAndSquashingAreAskedOfEitherCLI() {
+        var assigned = request
+        assigned.isDraft = false
+        assigned.assignToMe = true
+        assigned.squash = true
+        let gh = PullRequestService.createArguments(assigned, on: github)
+        #expect(gh.contains("--assignee=@me"))
+        // GitHub picks how to merge when the request is merged.
+        #expect(!gh.contains { $0.hasPrefix("--squash") })
+
+        let glab = PullRequestService.createArguments(assigned, on: gitlab)
+        #expect(glab.contains("--assignee=@me"))
+        #expect(glab.contains("--squash-before-merge=true"))
+
+        assigned.squash = false
+        #expect(PullRequestService.createArguments(assigned, on: gitlab).contains("--squash-before-merge=false"))
+    }
+
+    @Test func theProjectDecidesWhenNothingIsAsked() {
+        let arguments = PullRequestService.createArguments(request, on: gitlab)
+        #expect(!arguments.contains { $0.hasPrefix("--assignee") || $0.hasPrefix("--squash") })
+        #expect(!PullRequestService.createArguments(request, on: github).contains { $0.hasPrefix("--assignee") })
+    }
+
     @Test func listingAsksForOpenRequestsFromTheBranch() {
         #expect(PullRequestService.listArguments(head: "fix", on: github).contains("--head=fix"))
         #expect(PullRequestService.listArguments(head: "fix", on: github).contains("--state=open"))
@@ -164,6 +188,17 @@ struct PullRequestContextTests {
         #expect(info.number == (hasExistingRequest ? 5 : 6))
         #expect(store.pullRequestNotice?.kind == (hasExistingRequest ? .existing(info) : .created(info)))
         #expect(fake.pushCalls.count == 1)
+    }
+
+    /// Choosing another branch to merge into lists the commits that branch lacks.
+    @Test func theDescriptionIsWrittenAgainstTheChosenBase() async throws {
+        let fake = provider(branch: "fix-login")
+        let store = try await openStore(fake)
+        let forge = Forge.github(owner: "mrcat71", repo: "infra")
+
+        _ = await store.pullRequestBody(branch: "fix-login", remote: "origin", base: "release", forge: forge)
+
+        #expect(fake.historyFilters.last?.scope == .ref("origin/release..fix-login"))
     }
 
     @Test func theTitleKeepsTicketsAndNamesFromTheRepository() async throws {

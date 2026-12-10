@@ -20,6 +20,8 @@ struct PullRequestNotice: Equatable, Identifiable {
     let id = UUID()
     let kind: Kind
     let forge: Forge
+    /// What went wrong after a request was created, such as assigning it.
+    var warning: String?
 }
 
 /// A Push sheet to open: from the toolbar, from Repository > Push and
@@ -44,7 +46,8 @@ struct PullRequestContext: Equatable {
     let title: String
     /// Other titles to pick from: the branch name as it is, its last commit's subject.
     let titleAlternatives: [String]
-    /// The repository's template, else what the branch's commits say.
+    /// The repository's template, else what the branch's commits say
+    /// against `defaultBase`.
     let body: String
     /// Nil defers authentication until the user submits, keeping the form local-only.
     let route: PullRequestRoute?
@@ -100,12 +103,7 @@ extension RepositoryStore {
             }
         }
 
-        let body: String
-        if let template = Self.pullRequestTemplate(in: root, forge: forge) {
-            body = template
-        } else {
-            body = await pullRequestCommitSummary(branch: branch, base: "\(remoteName)/\(defaultBase)")
-        }
+        let body = await pullRequestBody(branch: branch, remote: remoteName, base: defaultBase, forge: forge)
 
         guard !Task.isCancelled else { return nil }
         // A branch can be pushed to several projects; a cached request from
@@ -189,8 +187,8 @@ extension RepositoryStore {
         }
         do {
             let created = try await PullRequestService.create(request, on: forge, via: route, in: root)
-            openPullRequests[request.head] = created
-            pullRequestNotice = PullRequestNotice(kind: .created(created), forge: forge)
+            openPullRequests[request.head] = created.info
+            pullRequestNotice = PullRequestNotice(kind: .created(created.info), forge: forge, warning: created.warning)
         } catch {
             pullRequestNotice = PullRequestNotice(kind: .failed(message: error.localizedDescription, fallback: fallback), forge: forge)
         }
@@ -215,6 +213,16 @@ extension RepositoryStore {
         let names = PullRequestTitle.knownNames(fromPaths: paths, extra: extras)
         titleNames = (head, names)
         return names
+    }
+
+    /// The description a request of `branch` into `base` on `remote` starts
+    /// with: the repository's template, else what the commits `base` lacks say.
+    func pullRequestBody(branch: String, remote: String, base: String, forge: Forge) async -> String {
+        guard let root else { return "" }
+        if let template = Self.pullRequestTemplate(in: root, forge: forge) {
+            return template
+        }
+        return await pullRequestCommitSummary(branch: branch, base: "\(remote)/\(base)")
     }
 
     /// One commit: its description. Several: their subjects as a list.

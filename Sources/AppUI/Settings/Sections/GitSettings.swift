@@ -32,6 +32,28 @@ struct GitSettingsView: View {
                 }
                 SettingsDivider()
                 SettingsFormRow(
+                    "Assign to me",
+                    description: "New pull and merge requests are assigned to you, as gh, glab or your token signs in. "
+                        + "The Push sheet can change it for each one."
+                ) {
+                    Toggle("Assign to me", isOn: bind(\.pullRequests.assignToMe))
+                        .labelsHidden()
+                }
+                SettingsDivider()
+                SettingsFormRow(
+                    "Squash commits",
+                    description: "Whether a new merge request squashes its commits into one when it is merged. "
+                        + "GitLab only: GitHub asks how to merge when you merge."
+                ) {
+                    SettingsPopupMenu(
+                        "Squash commits",
+                        selection: bind(\.pullRequests.squash),
+                        items: Self.squashItems,
+                        fallbackTitle: "Project default"
+                    )
+                }
+                SettingsDivider()
+                SettingsFormRow(
                     "Capitalize the first word",
                     description: "Of titles made from branch names, unless it is a ticket key or a kept name."
                 ) {
@@ -118,6 +140,15 @@ struct GitSettingsView: View {
     }
 
     // MARK: Values
+
+    static let squashItems: [SettingsPopupMenu<String>.Item] = [
+        .option(PullRequestSquash.project.rawValue, "Project default"),
+        .divider,
+        .option(PullRequestSquash.off.rawValue, "Off"),
+        .option(PullRequestSquash.on.rawValue, "On"),
+        .divider,
+        .option(PullRequestSquash.ask.rawValue, "Ask in the Push sheet")
+    ]
 
     static let fetchItems: [SettingsPopupMenu<Int>.Item] = [
         .option(0, "Off"),

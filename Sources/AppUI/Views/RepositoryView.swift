@@ -521,7 +521,8 @@ private struct PullRequestBanner: View {
 
     private var detail: String? {
         switch notice.kind {
-        case .created(let info), .existing(let info): return info.title
+        case .created(let info): return [info.title, notice.warning].compactMap(\.self).joined(separator: "\n")
+        case .existing(let info): return info.title
         case .openedInBrowser: return "Sign in to gh or glab, or add a token in Settings, and Avi creates it for you."
         case .failed(let message, _): return message
         case .pushedNewBranch: return nil
@@ -529,6 +530,9 @@ private struct PullRequestBanner: View {
     }
 
     private var symbol: String {
+        if notice.warning != nil {
+            return "exclamationmark.triangle"
+        }
         switch notice.kind {
         case .created, .pushedNewBranch: return "checkmark.circle"
         case .existing, .openedInBrowser: return "arrow.triangle.pull"
@@ -537,6 +541,9 @@ private struct PullRequestBanner: View {
     }
 
     private var tint: Color {
+        if notice.warning != nil {
+            return .orange
+        }
         switch notice.kind {
         case .created, .pushedNewBranch: return .green
         case .existing, .openedInBrowser: return .secondary

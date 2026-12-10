@@ -78,6 +78,8 @@ keepHyphenated = []              # names, "k8s-*-*-ams1" (* is one word), or '/r
 learnNamesFromRepository = true
 capitalize = false
 draft = false                    # start new requests as drafts
+assignToMe = false               # assign new requests to you
+squash = "project"               # GitLab: "project" | "off" | "on" | "ask" (a switch in the Push sheet)
 
 # Claude Code, Codex, and other local agents send commit proposals through the
 # `avi` command and Avi's control socket. See docs/AGENT-INTEGRATION.md.

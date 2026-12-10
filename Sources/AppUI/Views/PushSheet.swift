@@ -32,6 +32,14 @@ struct PushSheet: View {
     @State private var base = ""
     @State private var description = ""
     @State private var isDraft = ConfigStore.shared.config.pullRequests.draft
+    @State private var assignToMe = ConfigStore.shared.config.pullRequests.assignToMe
+    /// The switch shown when Settings say to ask about squashing.
+    @State private var squashChoice = false
+    /// The description as Avi last wrote it, and the branch it was written
+    /// against: until you edit it, choosing another branch to merge into
+    /// writes it again for that branch.
+    @State private var generatedDescription = ""
+    @State private var descriptionBase = ""
 
     var body: some View {
         AviPopup(title: "Push", subtitle: store.repositoryName, width: 500) {
@@ -67,6 +75,9 @@ struct PushSheet: View {
         }
         .task(id: selectedRemote) {
             await loadTags()
+        }
+        .task(id: base) {
+            await refreshDescription()
         }
     }
 
@@ -274,6 +285,20 @@ struct PushSheet: View {
         AviPopupGroupDivider()
         AviPopupOption("Draft", isOn: $isDraft)
             .help("Opens it marked as not ready for review.")
+        AviPopupGroupDivider()
+        AviPopupOption("Assign to me", isOn: $assignToMe)
+            .help("Makes you its assignee, as \(context.forge.name) knows you.")
+        if asksToSquash(on: context.forge) {
+            AviPopupGroupDivider()
+            AviPopupOption("Squash commits", isOn: $squashChoice)
+                .help("Squashes its commits into one when it is merged.")
+        }
+    }
+
+    /// Settings say to ask, and the forge takes the choice with the request.
+    private func asksToSquash(on forge: Forge) -> Bool {
+        guard case .gitlab = forge else { return false }
+        return ConfigStore.shared.config.pullRequests.squashMode == .ask
     }
 
     /// The other titles, at the end of the title field.
@@ -336,10 +361,31 @@ struct PushSheet: View {
         if base.isEmpty || !loaded.bases.contains(base) {
             base = loaded.defaultBase
         }
-        if description.isEmpty || description == previous?.body {
+        if description.isEmpty || description == generatedDescription {
             description = loaded.body
         }
+        generatedDescription = loaded.body
+        descriptionBase = loaded.defaultBase
         context = loaded
+        // A branch kept from the previous remote is not the one the loaded
+        // description was written against.
+        await refreshDescription()
+    }
+
+    /// Writes the description again for the branch it now merges into, so
+    /// the commits it lists are the ones that branch lacks. What you typed
+    /// stays.
+    private func refreshDescription() async {
+        guard let context, context.existing == nil, !base.isEmpty, base != descriptionBase else { return }
+        let target = base
+        let body = await store.pullRequestBody(branch: context.branch, remote: context.remote, base: target, forge: context.forge)
+        // Another branch was chosen, or the remote changed, meanwhile.
+        guard !Task.isCancelled, base == target, self.context == context else { return }
+        if description.isEmpty || description == generatedDescription {
+            description = body
+        }
+        generatedDescription = body
+        descriptionBase = target
     }
 
     // MARK: - Derived state
@@ -489,6 +535,19 @@ struct PushSheet: View {
 
     // MARK: - Action
 
+    /// Whether the merge request squashes, from Settings or the sheet's
+    /// switch; nil leaves it to the project. GitHub has no such choice when
+    /// a request is created.
+    private func squash(on forge: Forge) -> Bool? {
+        guard case .gitlab = forge else { return nil }
+        switch ConfigStore.shared.config.pullRequests.squashMode {
+        case .project: return nil
+        case .off: return false
+        case .on: return true
+        case .ask: return squashChoice
+        }
+    }
+
     private func perform() {
         let branch = currentBranchName
         let remote = selectedRemote.isEmpty ? nil : selectedRemote
@@ -502,7 +561,9 @@ struct PushSheet: View {
                 body: description,
                 head: branch,
                 base: base,
-                isDraft: isDraft
+                isDraft: isDraft,
+                assignToMe: assignToMe,
+                squash: squash(on: context.forge)
             )
             pullRequest = (request, context)
         }

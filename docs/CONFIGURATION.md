@@ -38,7 +38,7 @@ A complete example with every section is in
 | `clone`          | Default clone directory, and whether a clone starts on HTTPS or SSH.    |
 | `ai`             | AI commit-message backend (`command`, `openai`, or `apple`), model (default `gpt-6.1-luna`), `reasoningEffort` (default `none`; `""` sends no effort, for models that reject `none`), prompts, limits, timeout. `conventionalCommits` fills `${style}` in the prompts; see [Prompts](#prompts). `apple` runs Apple's on-device model through the FoundationModels framework: it needs macOS 26 with Apple Intelligence turned on, ignores `model` and `reasoningEffort`, uses `temperature`, `maxTokens`, and `timeoutSeconds`, and cuts each diff to 6,000 characters to fit the model's small context window. Nothing leaves the Mac. |
 | `agents`         | `enabled`: accept proposals from local agents through the `avi` command. See [`AGENT-INTEGRATION.md`](AGENT-INTEGRATION.md). |
-| `pullRequests`   | How pull request titles are made from branch names, and whether new requests start as drafts. See [Pull request titles](#pull-request-titles). |
+| `pullRequests`   | How pull request titles are made from branch names, and whether new requests start as drafts, are assigned to you, and squash when merged. See [Pull request titles](#pull-request-titles) and [New pull requests](#new-pull-requests). |
 | `externalTools`  | `gitPath`, `ghPath`, `glabPath`, `codexPath`, `claudePath`: an executable here replaces the one Avi finds. Without one, Avi runs `/usr/bin/git`; `codexPath` and `claudePath` apply to AI command templates that start with `codex` or `claude`. A path that names no executable is ignored. `diffToolPath` is the tool **External Diff** opens; empty uses Git's `diff.tool`. Merge-tool selection is described below. |
 | `advanced`       | `historyLimit`: commits History loads at first, 50 to 5000; more load as you scroll. `verboseLogging`: log every Git command with its exit status and time to the system log (Console, subsystem `com.svinarenko.avi`, category `git`). Commands can hold file paths and commit messages. |
 | `integrations`   | Provider accounts (PAT + CLI). Tokens themselves are in the Keychain.   |
@@ -105,9 +105,35 @@ Pull Request Titles** edits the same keys and shows the title for a branch
 name you type; names learned from a repository apply only in the Push sheet.
 `draft` and `capitalize` are under **Settings > Git > Pull Requests**.
 
+## New pull requests
+
 Avi creates the request with `gh` or `glab` when you are signed in to that
 host, else with the token from Settings > GitHub or GitLab, else it opens the
 filled-in form in your browser.
+
+```toml
+[pullRequests]
+draft = false        # start new requests as drafts
+assignToMe = false   # assign new requests to you
+squash = "project"   # GitLab: "project", "off", "on", or "ask"
+```
+
+- `draft` and `assignToMe` set the **Draft** and **Assign to me** switches
+  the Push sheet starts with. Avi assigns the request to whoever `gh` or
+  `glab` is signed in as (`--assignee=@me`), or whoever the token belongs to.
+  GitHub adds assignees after creating a pull request, so if that step fails
+  the request is still created and the notice says why it is not assigned.
+- `squash` decides whether a GitLab merge request squashes its commits into
+  one when it is merged. `project` sends nothing and leaves it to the
+  project's own setting; `off` and `on` set it for every request; `ask` adds a
+  **Squash commits** switch to the Push sheet, starting off. GitHub has no
+  such choice when a pull request is created: you pick how to merge when you
+  merge. The filled-in form in the browser sets neither assignee nor squash.
+- The description is the repository's template, else the subjects of the
+  commits the target branch lacks. Picking another branch under **Into**
+  writes it again for that branch, unless you have edited it.
+
+**Settings > Git > Pull Requests** edits all three.
 
 ## Prompts
 

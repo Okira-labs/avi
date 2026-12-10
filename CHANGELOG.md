@@ -6,6 +6,13 @@ All notable changes to Avi are documented here. The format is based on
 
 ## [Unreleased]
 
+### Added
+- New pull and merge requests can be assigned to you: turn on **Assign to me** under Settings > Git > Pull Requests, off by default, and the Push sheet starts with the switch on. Avi passes `--assignee=@me` to `gh` or `glab`, or assigns whoever your token belongs to.
+- GitLab merge requests can squash their commits when merged: **Squash commits** under Settings > Git > Pull Requests is **Project default**, which leaves it to the project as before, **Off**, **On**, or **Ask in the Push sheet**, which adds a switch for each request. GitHub picks how to merge only when the request is merged, so the setting does not apply there.
+
+### Fixed
+- The Push sheet writes a request's description again when you pick another branch under **Into**. It listed the commits missing from the default branch, so a request into another branch described the wrong commits. A description you edited stays as you wrote it.
+
 ## [0.10.8] - 2026-12-07
 
 ### Added

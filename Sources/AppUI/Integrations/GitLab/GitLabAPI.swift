@@ -34,14 +34,19 @@ struct GitLabAPI {
         title: String,
         description: String,
         sourceBranch: String,
-        targetBranch: String
+        targetBranch: String,
+        assigneeID: Int? = nil,
+        squash: Bool? = nil
     ) async throws -> GitLabMergeRequest {
         let url = URL(string: "\(baseURL)/api/v4/projects/\(Self.encodedProject(projectPath))/merge_requests")!
+        // Nil fields are left out, so the project's defaults apply.
         struct Body: Encodable {
             let title: String
             let description: String
             let source_branch: String
             let target_branch: String
+            let assignee_id: Int?
+            let squash: Bool?
         }
         var request = authorizedRequest(url)
         request.httpMethod = "POST"
@@ -50,10 +55,22 @@ struct GitLabAPI {
             title: title,
             description: description,
             source_branch: sourceBranch,
-            target_branch: targetBranch
+            target_branch: targetBranch,
+            assignee_id: assigneeID,
+            squash: squash
         ))
         let data = try await send(request)
         return try JSONDecoder().decode(GitLabMergeRequest.self, from: data)
+    }
+
+    /// The id of the user the token belongs to.
+    func currentUserID() async throws -> Int {
+        let url = URL(string: "\(baseURL)/api/v4/user")!
+        struct User: Decodable {
+            let id: Int
+        }
+        let data = try await send(authorizedRequest(url))
+        return try JSONDecoder().decode(User.self, from: data).id
     }
 
     /// The open merge request from `sourceBranch`, if any.

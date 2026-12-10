@@ -52,6 +52,30 @@ struct GitHubAPI {
         return try JSONDecoder().decode(GitHubPullRequest.self, from: data)
     }
 
+    /// The login of the user the token belongs to.
+    func currentLogin() async throws -> String {
+        let url = URL(string: "https://api.github.com/user")!
+        struct User: Decodable {
+            let login: String
+        }
+        let data = try await send(authorizedRequest(url))
+        return try JSONDecoder().decode(User.self, from: data).login
+    }
+
+    /// Adds `logins` to the assignees of pull request `number`, which GitHub
+    /// keeps on the issue behind it.
+    func addAssignees(owner: String, repo: String, number: Int, logins: [String]) async throws {
+        let url = URL(string: "https://api.github.com/repos/\(owner)/\(repo)/issues/\(number)/assignees")!
+        struct Body: Encodable {
+            let assignees: [String]
+        }
+        var request = authorizedRequest(url)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONEncoder().encode(Body(assignees: logins))
+        _ = try await send(request)
+    }
+
     /// The open pull request from `head` in the same repository, if any.
     func openPullRequest(owner: String, repo: String, head: String) async throws -> PullRequestInfo? {
         var components = URLComponents(string: "https://api.github.com/repos/\(owner)/\(repo)/pulls")

@@ -149,8 +149,10 @@ around provider authentication, OAuth, and multi-account flows.
   request** in the Push sheet, or use Repository > Push and Create Pull
   Request… or a branch's Create Pull Request. Avi fills in the title from the
   branch name, the base from the remote's default branch, and the description
-  from the repository's template or the branch's commits, and can make it a
-  draft. It creates the request with `gh` or `glab` when you are signed in,
+  from the repository's template or the branch's commits, written again when
+  you pick another branch to merge into, until you edit it. It can make the
+  request a draft, assign it to you, and on GitLab squash its commits when it
+  is merged; Settings > Git > Pull Requests sets the defaults. It creates the request with `gh` or `glab` when you are signed in,
   else with the token from Settings, else opens the filled-in form in your
   browser; a branch that already has one links to it, and pushing a new branch
   offers to create one. The form loads from local Git data without waiting for

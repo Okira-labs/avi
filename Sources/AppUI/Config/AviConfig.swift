@@ -91,19 +91,35 @@ public struct PullRequestsConfig: Codable, Equatable, Sendable {
     public var capitalize: Bool
     /// Create pull requests as drafts by default.
     public var draft: Bool
+    /// Assign new pull and merge requests to the signed-in user by default.
+    public var assignToMe: Bool
+    /// Whether new merge requests squash their commits when merged:
+    /// "project" leaves it to the project's setting, "off", "on", or "ask"
+    /// for a switch in the Push sheet. GitLab only: GitHub picks how to
+    /// merge when the request is merged.
+    public var squash: String
 
     public init(
         ticketPrefixes: [String] = [],
         keepHyphenated: [String] = [],
         learnNamesFromRepository: Bool = true,
         capitalize: Bool = false,
-        draft: Bool = false
+        draft: Bool = false,
+        assignToMe: Bool = false,
+        squash: String = PullRequestSquash.project.rawValue
     ) {
         self.ticketPrefixes = ticketPrefixes
         self.keepHyphenated = keepHyphenated
         self.learnNamesFromRepository = learnNamesFromRepository
         self.capitalize = capitalize
         self.draft = draft
+        self.assignToMe = assignToMe
+        self.squash = squash
+    }
+
+    /// `squash` as a choice; anything unknown leaves it to the project.
+    public var squashMode: PullRequestSquash {
+        PullRequestSquash(rawValue: squash) ?? .project
     }
 
     public init(from decoder: Decoder) throws {
@@ -114,7 +130,19 @@ public struct PullRequestsConfig: Codable, Equatable, Sendable {
         learnNamesFromRepository = (try? c.decode(Bool.self, forKey: .learnNamesFromRepository)) ?? defaults.learnNamesFromRepository
         capitalize = (try? c.decode(Bool.self, forKey: .capitalize)) ?? defaults.capitalize
         draft = (try? c.decode(Bool.self, forKey: .draft)) ?? defaults.draft
+        assignToMe = (try? c.decode(Bool.self, forKey: .assignToMe)) ?? defaults.assignToMe
+        squash = (try? c.decode(String.self, forKey: .squash)) ?? defaults.squash
     }
+}
+
+/// Whether a new merge request squashes its commits when it is merged.
+public enum PullRequestSquash: String, CaseIterable, Sendable {
+    /// Avi sends nothing, so the project's own default applies.
+    case project
+    case off
+    case on
+    /// The Push sheet has a switch for each request, starting off.
+    case ask
 }
 
 /// Local agents (Claude Code, Codex) talking to Avi over its control socket.

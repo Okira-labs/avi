@@ -86,6 +86,19 @@ struct PullRequestRequest: Equatable, Sendable {
     /// The branch it is merged into.
     var base: String
     var isDraft: Bool
+    /// Assign it to whoever gh, glab or the token signs in as.
+    var assignToMe = false
+    /// Squash its commits when it is merged; nil leaves it to the project.
+    /// GitLab only: GitHub picks how to merge when the request is merged.
+    var squash: Bool?
+}
+
+/// A request Avi created, and what went wrong after creating it.
+struct CreatedPullRequest: Equatable, Sendable {
+    let info: PullRequestInfo
+    /// Set when the request exists but a later step, such as assigning it,
+    /// failed.
+    var warning: String?
 }
 
 /// How Avi reaches the forge for pull requests, the first that works:
@@ -162,7 +175,7 @@ enum PullRequestService {
 
     /// Creates `request` on `forge`. The browser route has nothing to create
     /// and throws; open `browserURL(for:on:)` instead.
-    static func create(_ request: PullRequestRequest, on forge: Forge, via route: PullRequestRoute, in root: URL) async throws -> PullRequestInfo {
+    static func create(_ request: PullRequestRequest, on forge: Forge, via route: PullRequestRoute, in root: URL) async throws -> CreatedPullRequest {
         switch route {
         case .cli(let executable):
             let result = try await ProviderCLISupport.run(
@@ -178,26 +191,44 @@ enum PullRequestService {
             guard let url = createdURL(in: output, forge: forge), let number = number(in: url) else {
                 throw PullRequestError.failed("\(forge.name) did not say where the new \(forge.requestNoun.lowercased()) is:\n\(output.trimmingCharacters(in: .whitespacesAndNewlines))")
             }
-            return PullRequestInfo(number: number, url: url, title: request.title, isDraft: request.isDraft)
+            return CreatedPullRequest(info: PullRequestInfo(number: number, url: url, title: request.title, isDraft: request.isDraft))
         case .token(let token):
             switch forge {
             case .github(let owner, let repo):
-                let created = try await GitHubAPI(token: token).createPullRequest(
+                let api = GitHubAPI(token: token)
+                let created = try await api.createPullRequest(
                     owner: owner, repo: repo, title: request.title, body: request.body,
                     head: request.head, base: request.base, draft: request.isDraft
                 )
                 guard let url = URL(string: created.html_url) else { throw PullRequestError.failed("GitHub returned no address.") }
-                return PullRequestInfo(number: created.number, url: url, title: created.title, isDraft: request.isDraft)
+                let info = PullRequestInfo(number: created.number, url: url, title: created.title, isDraft: request.isDraft)
+                // GitHub creates a pull request without assignees; they are
+                // added after, so a failure leaves the request in place.
+                guard request.assignToMe else { return CreatedPullRequest(info: info) }
+                do {
+                    let login = try await api.currentLogin()
+                    try await api.addAssignees(owner: owner, repo: repo, number: created.number, logins: [login])
+                    return CreatedPullRequest(info: info)
+                } catch {
+                    return CreatedPullRequest(info: info, warning: "Could not assign it to you: \(error.localizedDescription)")
+                }
             case .gitlab(let host, let projectPath):
-                let created = try await GitLabAPI(baseURL: "https://\(host)", token: token).createMergeRequest(
+                let api = GitLabAPI(baseURL: "https://\(host)", token: token)
+                var assigneeID: Int?
+                if request.assignToMe {
+                    assigneeID = try await api.currentUserID()
+                }
+                let created = try await api.createMergeRequest(
                     projectPath: projectPath,
                     title: draftTitle(request, on: forge),
                     description: request.body,
                     sourceBranch: request.head,
-                    targetBranch: request.base
+                    targetBranch: request.base,
+                    assigneeID: assigneeID,
+                    squash: request.squash
                 )
                 guard let url = URL(string: created.web_url) else { throw PullRequestError.failed("GitLab returned no address.") }
-                return PullRequestInfo(number: created.iid, url: url, title: created.title, isDraft: request.isDraft)
+                return CreatedPullRequest(info: PullRequestInfo(number: created.iid, url: url, title: created.title, isDraft: request.isDraft))
             }
         case .browser:
             throw PullRequestError.failed("Creating a \(forge.requestNoun.lowercased()) needs gh, glab or a token.")
@@ -264,6 +295,9 @@ enum PullRequestService {
             if request.isDraft {
                 arguments.append("--draft")
             }
+            if request.assignToMe {
+                arguments.append("--assignee=@me")
+            }
             return arguments
         case .gitlab:
             var arguments = [
@@ -277,6 +311,12 @@ enum PullRequestService {
             ]
             if request.isDraft {
                 arguments.append("--draft")
+            }
+            if request.assignToMe {
+                arguments.append("--assignee=@me")
+            }
+            if let squash = request.squash {
+                arguments.append("--squash-before-merge=\(squash)")
             }
             return arguments
         }

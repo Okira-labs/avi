@@ -30,6 +30,21 @@ struct ConfigStoreTests {
         #expect(config.advanced.historyLimit == 200)
     }
 
+    /// A config written before assigning and squashing existed leaves both off.
+    @Test func pullRequestsWithoutAssignAndSquashKeysLeaveThemToTheProject() throws {
+        let older = #"{"pullRequests": {"draft": true}}"#
+        let decoded = try JSONDecoder().decode(AviConfig.self, from: Data(older.utf8))
+        #expect(decoded.pullRequests.draft)
+        #expect(!decoded.pullRequests.assignToMe)
+        #expect(decoded.pullRequests.squashMode == .project)
+
+        let set = #"{"pullRequests": {"assignToMe": true, "squash": "ask"}}"#
+        let chosen = try JSONDecoder().decode(AviConfig.self, from: Data(set.utf8)).pullRequests
+        #expect(chosen.assignToMe)
+        #expect(chosen.squashMode == .ask)
+        #expect(PullRequestsConfig(squash: "sometimes").squashMode == .project)
+    }
+
     /// A config written before the merge tool keys existed keeps its paths.
     @Test func externalToolsWithoutMergeToolKeysKeepTheirPaths() throws {
         let older = #"{"externalTools": {"gitPath": "/opt/git", "diffToolPath": "/usr/local/bin/ksdiff", "mergeToolPath": ""}}"#
