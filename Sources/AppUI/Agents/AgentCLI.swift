@@ -294,6 +294,37 @@ public enum AgentCLI {
         var tag: AgentTag?
     }
 
+    /// Reads each file's `contentFile` into `content`, so Avi gets the part
+    /// inline even when it cannot see the agent's files. Relative names are
+    /// taken from `base`, the plan file's folder.
+    static func inliningContentFiles(_ commits: [AgentCommit], relativeTo base: URL) throws -> [AgentCommit] {
+        try commits.map { commit in
+            var commit = commit
+            commit.files = try commit.files?.map { file in
+                guard file.content == nil, let name = file.contentFile else { return file }
+                let url = URL(fileURLWithPath: name, relativeTo: base)
+                let data: Data
+                do {
+                    data = try Data(contentsOf: url)
+                } catch {
+                    throw ContentFileError(message: "cannot read the content of \(file.path) from \(url.path): \(error.localizedDescription)")
+                }
+                guard let content = String(data: data, encoding: .utf8) else {
+                    throw ContentFileError(message: "the content of \(file.path) in \(url.path) is not UTF-8 text; only text files can be split across commits.")
+                }
+                return AgentFile(path: file.path, content: content)
+            }
+            return commit
+        }
+    }
+
+    struct ContentFileError: LocalizedError {
+        let message: String
+        var errorDescription: String? {
+            message
+        }
+    }
+
     static let helpText = """
     avi: hand finished work to Avi for review.
 
@@ -313,6 +344,13 @@ public enum AgentCLI {
     optionally a tag for each commit:
       {"version": 1, "title": "...", "commits": [{"message": "...", "files": ["a", "b"],
        "tag": {"name": "v1.2.0", "message": "Release 1.2.0"}}]}
+
+    To split one file across commits, give every commit but the last that
+    lists it the file as it should be in that commit, inline or from a file
+    this command reads (relative to the plan file):
+      {"path": "a", "content": "..."}   {"path": "a", "contentFile": "a.part1"}
+    The last commit lists the file plainly for the rest, or gives a part too
+    and leaves the rest uncommitted.
 
     One commit fills Avi's commit field and stages its files; several become
     planned commits in Avi's Changes view. A commit's tag is created on it once
@@ -396,14 +434,21 @@ extension AgentCLI {
             let detected = AgentCLI.detectAgent(in: environment)
             if let planFile = propose.planFile {
                 let plan: PlanFile
+                let planURL = planFile == "-" ? nil : URL(fileURLWithPath: planFile, relativeTo: workingDirectory)
                 do {
-                    let data = planFile == "-" ? FileHandle.standardInput.readDataToEndOfFile() : try Data(contentsOf: URL(fileURLWithPath: planFile, relativeTo: workingDirectory))
+                    let data = try planURL.map { try Data(contentsOf: $0) } ?? FileHandle.standardInput.readDataToEndOfFile()
                     plan = try JSONDecoder().decode(PlanFile.self, from: data)
                 } catch {
                     AgentCLI.printError("avi: cannot read the plan: \(error.localizedDescription)")
                     return ExitCode.usage
                 }
-                params.commits = plan.commits
+                do {
+                    let base = planURL?.deletingLastPathComponent() ?? workingDirectory
+                    params.commits = try plan.commits.map { try AgentCLI.inliningContentFiles($0, relativeTo: base) }
+                } catch {
+                    AgentCLI.printError("avi: \(error.localizedDescription)")
+                    return ExitCode.usage
+                }
                 params.tag = plan.tag
                 params.agent = propose.agent ?? plan.agent ?? detected?.name
                 params.session = propose.session ?? plan.session ?? detected?.session
@@ -414,7 +459,7 @@ extension AgentCLI {
                     params.tag = tag
                 } else {
                     let files = propose.files.map { AgentCLI.repositoryRelative($0, cwd: workingDirectory, root: root) }
-                    params.commits = [AgentCommit(message: propose.messages.joined(separator: "\n\n"), files: files, tag: tag)]
+                    params.commits = [AgentCommit(message: propose.messages.joined(separator: "\n\n"), paths: files, tag: tag)]
                 }
                 params.agent = propose.agent ?? detected?.name
                 params.session = propose.session ?? detected?.session

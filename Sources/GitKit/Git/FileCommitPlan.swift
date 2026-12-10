@@ -1,7 +1,8 @@
 import Foundation
 
 /// An ordered list of commits, each taking the working-tree content of its
-/// files. Paths are literal and relative to the repository root. Changes to
+/// files, or for a file split across commits the content given for that
+/// commit. Paths are literal and relative to the repository root. Changes to
 /// files outside the plan, staged or not, stay where they are.
 public struct FileCommitPlan: Sendable, Equatable {
     public struct Commit: Sendable, Equatable {
@@ -9,11 +10,16 @@ public struct FileCommitPlan: Sendable, Equatable {
         public let message: String
         /// Created on this commit right after it is made, before the next one.
         public let tags: [NewTag]
+        /// Files this commit takes only part of: the content each has in this
+        /// commit. A path with a part may come again in a later commit, which
+        /// takes the next part or, listed plainly, the rest from the working tree.
+        public let parts: [String: Data]
 
-        public init(files: [String], message: String, tags: [NewTag] = []) {
+        public init(files: [String], message: String, tags: [NewTag] = [], parts: [String: Data] = [:]) {
             self.files = files
             self.message = message
             self.tags = tags
+            self.parts = parts
         }
     }
 
@@ -43,12 +49,15 @@ public struct FileCommitPlan: Sendable, Equatable {
         case unknownPaths([String])
         case duplicatePaths([String])
         case conflicts([String])
+        /// A part names a side of a staged rename, which must be committed whole.
+        case invalidPart(String)
     }
 
     /// Checks the plan against `status` and returns its commits with both sides
     /// of every staged rename in the same commit. Listing either side of a
     /// rename brings in the other, since committing one without the other would
-    /// split the rename into an unrelated delete and add.
+    /// split the rename into an unrelated delete and add. A path may come in
+    /// several commits only while each earlier one takes a part of it.
     public func resolved(against status: WorkingCopyStatus) throws -> [Commit] {
         guard !commits.isEmpty else { throw ValidationError.noCommits }
         let conflicted = status.entries
@@ -66,7 +75,8 @@ public struct FileCommitPlan: Sendable, Equatable {
 
         var resolved: [Commit] = []
         var unknown: [String] = []
-        var seen = Set<String>()
+        // Paths a commit already took whole: nothing of them is left for later.
+        var whole = Set<String>()
         var duplicates: [String] = []
         for (index, commit) in commits.enumerated() {
             guard !commit.message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
@@ -83,10 +93,19 @@ public struct FileCommitPlan: Sendable, Equatable {
                     files.append(member)
                 }
             }
-            for path in files where !seen.insert(path).inserted {
-                duplicates.append(path)
+            let parts = commit.parts.filter { files.contains($0.key) }
+            if let renamed = parts.keys.sorted().first(where: { partner[$0] != nil }) {
+                throw ValidationError.invalidPart(renamed)
             }
-            resolved.append(Commit(files: files, message: commit.message, tags: commit.tags))
+            for path in files {
+                if whole.contains(path), !duplicates.contains(path) {
+                    duplicates.append(path)
+                }
+                if parts[path] == nil {
+                    whole.insert(path)
+                }
+            }
+            resolved.append(Commit(files: files, message: commit.message, tags: commit.tags, parts: parts))
         }
         guard unknown.isEmpty else { throw ValidationError.unknownPaths(unknown) }
         guard duplicates.isEmpty else { throw ValidationError.duplicatePaths(duplicates) }
@@ -106,9 +125,11 @@ extension FileCommitPlan.ValidationError: LocalizedError {
         case .unknownPaths(let paths):
             return "These paths have no changes to commit: \(paths.joined(separator: ", "))"
         case .duplicatePaths(let paths):
-            return "Each file can be in only one commit: \(paths.joined(separator: ", "))"
+            return "A file taken whole cannot come again in a later commit: \(paths.joined(separator: ", "))"
         case .conflicts(let paths):
             return "Resolve conflicts before committing: \(paths.joined(separator: ", "))"
+        case .invalidPart(let path):
+            return "\(path) is part of a rename, which goes into one commit whole."
         }
     }
 }

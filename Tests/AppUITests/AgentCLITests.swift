@@ -4,6 +4,21 @@ import Testing
 
 @Suite("avi command")
 struct AgentCLITests {
+    @Test func contentFilesAreReadIntoTheirParts() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("avi-cli-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try "first part\n".write(to: folder.appendingPathComponent("a.part"), atomically: true, encoding: .utf8)
+        let commits = [AgentCommit(message: "m", files: [AgentFile(path: "a", contentFile: "a.part"), "b", AgentFile(path: "c", content: "kept")])]
+
+        let inlined = try AgentCLI.inliningContentFiles(commits, relativeTo: folder)
+
+        #expect(inlined[0].files == [AgentFile(path: "a", content: "first part\n"), "b", AgentFile(path: "c", content: "kept")])
+        #expect(throws: AgentCLI.ContentFileError.self) {
+            try AgentCLI.inliningContentFiles([AgentCommit(message: "m", files: [AgentFile(path: "a", contentFile: "missing")])], relativeTo: folder)
+        }
+    }
+
     typealias Invocation = AgentCLI.Invocation
 
     @Test(arguments: [

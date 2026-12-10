@@ -200,6 +200,32 @@ avi version
 
   `./path` and absolute paths inside the repository are accepted too. List
   both sides of a rename; for a staged rename either side brings the other.
+- One file can be split across commits, down to single characters. Every
+  commit but the last one that lists the file gives it as an object with the
+  file's `content` in that commit; the last lists it plainly and takes the
+  rest from the working tree, or gives a part too and leaves the rest
+  uncommitted. `contentFile` names a file the `avi` command reads into
+  `content` (relative to the plan file), so the agent can write the
+  intermediate version to a temporary file instead of escaping it into JSON:
+
+  ```json
+  {"version": 1, "commits": [
+    {"message": "feat(push): assign requests to me",
+     "files": [{"path": "CHANGELOG.md", "contentFile": "changelog.part1"}, "Sources/Push.swift"]},
+    {"message": "fix(push): follow the target branch", "files": ["CHANGELOG.md", "Sources/Store.swift"]}
+  ]}
+  ```
+
+  A proposal with parts always waits as planned commits, which never touch
+  the index or the working tree. Avi builds each such commit in a private
+  index, runs your hooks, and then leaves the rest of the file unstaged.
+  Changes shows each piece as "1/2", "2/2" with its own diff, and you can
+  take a piece out, which hands its changes to the next one. Moving a split
+  file to another commit joins it there whole. Text files only; a rename or a
+  symbolic link cannot be split (`invalid_part`). **Write Message** writes
+  a commit's message from its own piece of the file. Revise, Split, and
+  Rethink stay off for commits that hold a split file, since the AI regroups
+  whole files.
 - A commit's `tag` is a name or an object; `message` makes it annotated:
 
   ```json
@@ -263,7 +289,8 @@ proposal opens the worktree without asking. Failures carry `error.code`:
 | Code | Meaning |
 | ---- | ------- |
 | `unknown_path` | A path has no changes; `error.changed` lists the paths that do. |
-| `duplicate_path`, `empty_message`, `files_required`, `no_commits` | The plan itself is invalid. |
+| `duplicate_path`, `empty_message`, `files_required`, `no_commits` | The plan itself is invalid. `duplicate_path` means a file comes again after a commit took it whole. |
+| `invalid_part` | A part names a file that cannot be split: a side of a rename or a symbolic link. |
 | `file_claimed` | Another session's proposal holds the files; `error.owners` names it. |
 | `edited_by_user` | A proposal you would replace or take files from was edited in Avi. |
 | `conflicts` | The repository has unresolved conflicts. |

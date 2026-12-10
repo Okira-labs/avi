@@ -112,6 +112,28 @@ struct AgentBridgeTests {
         withExtendedLifetime(h) {}
     }
 
+    @Test func aPartArrivesAsContentAndWaitsInThePlan() async throws {
+        let h = harness()
+        let response = await h.bridge.handle(propose("/tmp/avi-parts", [
+            AgentCommit(message: "one", files: [AgentFile(path: "./a.swift", content: "first\n"), "b.swift"]),
+            AgentCommit(message: "two", files: ["a.swift"])
+        ]))
+        #expect(response.ok)
+        #expect(response.result?.placement == .plan)
+        let store = try #require(h.session.repositories.first)
+        #expect(store.commitPlan.drafts[0].parts["a.swift"]?.content == Data("first\n".utf8))
+        #expect(store.commitPlan.drafts.map(\.files) == [["a.swift", "b.swift"], ["a.swift"]])
+        withExtendedLifetime(h) {}
+    }
+
+    @Test func anUnreadContentFileIsRefused() async {
+        let h = harness()
+        let response = await h.bridge.handle(propose("/tmp/avi-unread", [AgentCommit(message: "x", files: [AgentFile(path: "a.swift", contentFile: "a.part")])]))
+        #expect(response.error?.code == .badRequest)
+        #expect(response.error?.paths == ["a.swift"])
+        withExtendedLifetime(h) {}
+    }
+
     @Test func pathsInsideTheRepositoryAreAcceptedInAnyForm() async {
         let h = harness()
         let (bridge, git) = (h.bridge, h.git)
@@ -323,6 +345,14 @@ struct AgentProtocolTests {
         let text = try String(decoding: AgentProtocol.encoder.encode(request), as: UTF8.self)
         #expect(text == #"{"method":"propose","params":{"agent":"Codex","commits":[{"files":["x/y"],"message":"a\nb"}],"repo":"/r","session":"t"},"v":1}"#)
         #expect(!text.contains("\n"))
+    }
+
+    @Test func filesAreStringsOrObjectsWithContent() throws {
+        let raw = #"{"message":"m","files":["a",{"path":"b","content":"x"},{"path":"c","contentFile":"c.part"}]}"#
+        let commit = try JSONDecoder().decode(AgentCommit.self, from: Data(raw.utf8))
+        #expect(commit.files == [AgentFile(path: "a"), AgentFile(path: "b", content: "x"), AgentFile(path: "c", contentFile: "c.part")])
+        let text = try String(decoding: AgentProtocol.encoder.encode(commit), as: UTF8.self)
+        #expect(text == #"{"files":["a",{"content":"x","path":"b"},{"contentFile":"c.part","path":"c"}],"message":"m"}"#)
     }
 
     @Test func responsesTolerateFieldsFromNewerApps() throws {

@@ -15,6 +15,9 @@ public final class RepositoryStore: Identifiable {
     public private(set) var entries: [FileStatus] = []
     public private(set) var selectedPath: String?
     public internal(set) var selectedDiffSource: DiffSource = .unstaged
+    /// Set while the diff shows one commit's piece of a file split across
+    /// planned commits rather than a change in the index or working tree.
+    public private(set) var selectedPlanPart: PlanPartSelection?
     public private(set) var diff: FileDiff?
     public private(set) var diffError: String?
     private var diffRequestID = UUID()
@@ -407,9 +410,10 @@ public final class RepositoryStore: Identifiable {
         }
     }
 
-    public func select(_ file: FileStatus?, source: DiffSource? = nil) async {
+    public func select(_ file: FileStatus?, source: DiffSource? = nil, part: PlanPartSelection? = nil) async {
         diffRequestID = UUID()
         selectedPath = file?.path
+        selectedPlanPart = part
         diff = nil
         diffError = nil
         if let file {
@@ -1491,6 +1495,25 @@ public final class RepositoryStore: Identifiable {
             return
         }
         selectedConflict = nil
+        if let part = selectedPlanPart {
+            guard part.path == file.path, commitPlan.draft(id: part.draft)?.files.contains(part.path) == true else {
+                // The piece left the plan; show the file as it is.
+                selectedPlanPart = nil
+                await loadDiff(for: file)
+                return
+            }
+            do {
+                guard let sides = try await partDiffSides(part, root: root) else { return }
+                let result = try await git.diff(path: file.path, from: sides.base, to: sides.content, options: DiffPreferences.shared.gitOptions, in: root)
+                guard diffRequestID == requestID, selectedPath == file.path, self.root == root else { return }
+                diff = result
+            } catch {
+                guard diffRequestID == requestID, selectedPath == file.path, self.root == root else { return }
+                diffError = error.localizedDescription
+                diff = nil
+            }
+            return
+        }
         do {
             let result = try await git.diff(path: file.path, source: source, options: DiffPreferences.shared.gitOptions, in: root)
             guard diffRequestID == requestID, selectedPath == file.path, self.root == root else { return }

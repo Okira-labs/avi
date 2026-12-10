@@ -56,8 +56,9 @@ around provider authentication, OAuth, and multi-account flows.
   the reason shows next to it.
 - Agent hand-off: the `avi` command lets Claude Code, Codex, and other local
   agents stage files and fill the commit message, or propose a whole commit
-  plan, from several sessions at once, and put a tag such as `v1.2.0` on a
-  commit or propose one for a commit that already exists. Nothing is committed
+  plan, from several sessions at once, even with one file split across
+  commits, and put a tag such as `v1.2.0` on a commit or propose one for a
+  commit that already exists. Nothing is committed
   or tagged until you approve it. Agents > Install Agent Skills… installs the
   command and the agent skill.
 - Tag a commit before you make it: an agent's tag, or **Add Tag…** from a

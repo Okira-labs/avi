@@ -137,6 +137,66 @@ struct CommitPlanModelTests {
         #expect(plan.issues(of: CommitDraft(message: "x", files: [], source: .manual), changed: []) == [.noFiles])
     }
 
+    // MARK: Files split across commits
+
+    private func part(_ text: String, _ sequence: Int) -> PlanPart {
+        PlanPart(content: Data(text.utf8), sequence: sequence)
+    }
+
+    private func splitPlan() -> CommitPlan {
+        CommitPlan(drafts: [
+            CommitDraft(message: "one", files: ["log", "a"], source: claude, parts: ["log": part("1", 0)]),
+            CommitDraft(message: "two", files: ["log"], source: claude, parts: ["log": part("12", 1)]),
+            CommitDraft(message: "rest", files: ["log", "b"], source: claude)
+        ])
+    }
+
+    @Test func mergingKeepsTheLaterPieceOfASplitFile() throws {
+        var plan = splitPlan()
+        let first = plan.merge(plan.drafts[0].id, withNext: true)
+        let survivor = try #require(first)
+        let merged = try #require(plan.draft(id: survivor))
+        #expect(merged.files == ["log", "a"])
+        #expect(merged.parts["log"] == part("12", 1))
+        let second = plan.merge(survivor, withNext: true)
+        let whole = try #require(second)
+        #expect(plan.draft(id: whole)?.parts.isEmpty == true)
+    }
+
+    @Test func removingAPartHandsItsChangesToTheNextPiece() {
+        var plan = splitPlan()
+        plan.removePart("log", from: plan.drafts[0].id)
+        #expect(plan.drafts[0].files == ["a"])
+        #expect(plan.drafts[0].parts.isEmpty)
+        #expect(plan.drafts[0].isEdited)
+        #expect(plan.occurrences(of: "log").map(\.message) == ["two", "rest"])
+        // Only parts come out this way; a whole file moves.
+        plan.removePart("b", from: plan.drafts[2].id)
+        #expect(plan.drafts[2].files == ["log", "b"])
+    }
+
+    @Test func movingASplitFileJoinsItInOneCommit() {
+        var plan = splitPlan()
+        plan.move(["log"], to: .draft(plan.drafts[0].id))
+        #expect(plan.occurrences(of: "log").map(\.message) == ["one"])
+        #expect(plan.drafts[0].parts.isEmpty)
+        #expect(plan.splitPaths.isEmpty)
+    }
+
+    @Test func reorderingFlagsPartsThatCameOutOfOrder() {
+        var plan = splitPlan()
+        #expect(plan.drafts.allSatisfy { plan.issues(of: $0, changed: ["log", "a", "b"]).isEmpty })
+        plan.moveDraft(id: plan.drafts[2].id, by: -1)
+        #expect(plan.issues(of: plan.drafts[2], changed: ["log", "a", "b"]) == [.partsOutOfOrder(["log"])])
+        #expect(plan.issues(of: plan.drafts[1], changed: ["log", "a", "b"]).isEmpty)
+    }
+
+    @Test func gitPlanCarriesTheParts() {
+        let plan = splitPlan()
+        let git = plan.fileCommitPlan(for: plan.drafts.map(\.id))
+        #expect(git.commits.map(\.parts) == [["log": Data("1".utf8)], ["log": Data("12".utf8)], [:]])
+    }
+
     @Test func gitPlanFollowsPlanOrderAndTrimsMessages() {
         let plan = CommitPlan(drafts: [
             CommitDraft(message: "first\n", files: ["a"], source: claude),
@@ -187,6 +247,93 @@ struct AgentProposalTests {
     ) -> AgentProposal {
         AgentProposal(agent: agent, session: session, title: nil, commits: commits.map { .init(message: $0.0, files: $0.1) },
                       replace: replace, takeOver: takeOver)
+    }
+
+    private func splitProposal(_ commits: [(String, [String], [String: String])]) -> AgentProposal {
+        AgentProposal(agent: "Claude Code", session: "a", title: nil, commits: commits.map {
+            .init(message: $0.0, files: $0.1, parts: $0.2.mapValues { Data($0.utf8) })
+        }, replace: false)
+    }
+
+    @Test func aSplitFileWaitsInThePlanWithItsParts() async throws {
+        let (store, git) = await store([modified("log.md"), modified("a.swift")])
+        let outcome = try await store.receiveProposal(splitProposal([
+            ("one", ["log.md", "a.swift"], ["log.md": "first"]),
+            ("two", ["log.md"], [:])
+        ]), revealPlan: true)
+        #expect(outcome.placement == .plan)
+        #expect(git.stagePathsCalls.isEmpty)
+        #expect(store.commitPlan.drafts.map(\.files) == [["log.md", "a.swift"], ["log.md"]])
+        #expect(store.commitPlan.drafts[0].parts["log.md"] == PlanPart(content: Data("first".utf8), sequence: 0))
+        #expect(store.partPosition(of: "log.md", in: store.commitPlan.drafts[1].id) == PlanPartPosition(index: 2, count: 2, restUncommitted: false))
+        #expect(store.partPosition(of: "a.swift", in: store.commitPlan.drafts[0].id) == nil)
+    }
+
+    @Test func aSinglePartNeverTouchesTheIndex() async throws {
+        let (store, git) = await store([modified("log.md")])
+        let outcome = try await store.receiveProposal(splitProposal([("one", ["log.md"], ["log.md": "first"])]), revealPlan: true)
+        #expect(outcome.placement == .plan)
+        #expect(git.stagePathsCalls.isEmpty)
+        #expect(store.fieldProposal == nil)
+        #expect(store.partPosition(of: "log.md", in: store.commitPlan.drafts[0].id)?.restUncommitted == true)
+    }
+
+    @Test func aFileTakenWholeCannotComeAgain() async {
+        let (store, _) = await store([modified("log.md")])
+        await #expect(throws: ProposalRejection.duplicatePaths(["log.md"])) {
+            try await store.receiveProposal(splitProposal([("whole", ["log.md"], [:]), ("part", ["log.md"], ["log.md": "x"])]), revealPlan: true)
+        }
+    }
+
+    @Test func aRenameCannotBeSplit() async {
+        let rename = FileStatus(path: "new.swift", originalPath: "old.swift", index: .renamed, worktree: .unmodified)
+        let (store, _) = await store([rename])
+        await #expect(throws: ProposalRejection.self) {
+            try await store.receiveProposal(splitProposal([("part", ["new.swift"], ["new.swift": "x"])]), revealPlan: true)
+        }
+        #expect(store.commitPlan.isEmpty)
+    }
+
+    @Test func aLaterPieceCannotBeCommittedFirst() async throws {
+        let (store, git) = await store([modified("log.md")])
+        _ = try await store.receiveProposal(splitProposal([("one", ["log.md"], ["log.md": "first"]), ("two", ["log.md"], [:])]), revealPlan: true)
+        await store.commitDraft(store.commitPlan.drafts[1].id)
+        #expect(git.commitPlanCalls.isEmpty)
+        #expect(store.errorMessage?.contains("takes an earlier part of log.md") == true)
+        #expect(store.commitPlan.drafts.count == 2)
+    }
+
+    @Test func aMessageIsWrittenFromThePieceAlone() async throws {
+        let (store, git) = await store([modified("log.md"), modified("a.swift")])
+        git.headContents["log.md"] = Data("base".utf8)
+        _ = try await store.receiveProposal(splitProposal([
+            ("one", ["log.md", "a.swift"], ["log.md": "first"]),
+            ("two", ["log.md"], ["log.md": "second"])
+        ]), revealPlan: true)
+        let drafts = store.commitPlan.drafts
+
+        let first = try await store.draftDiff(drafts[0], root: root)
+        #expect(git.workingTreeDiffCalls == [["a.swift"]])
+        #expect(first.hasSuffix("piece of log.md\n"))
+        #expect(git.patchCalls.last?.base == Data("base".utf8))
+        #expect(git.patchCalls.last?.content == Data("first".utf8))
+
+        _ = try await store.draftDiff(drafts[1], root: root)
+        #expect(git.workingTreeDiffCalls.count == 1)
+        #expect(git.patchCalls.last?.base == Data("first".utf8))
+        #expect(git.patchCalls.last?.content == Data("second".utf8))
+    }
+
+    @Test func aiLeavesCommitsWithPartsAlone() async throws {
+        let (store, _) = await store([modified("log.md")])
+        _ = try await store.receiveProposal(splitProposal([("one", ["log.md"], ["log.md": "first"]), ("two", ["log.md"], [:])]), revealPlan: true)
+        let ids = store.commitPlan.drafts.map(\.id)
+        // The rest of a split file counts too: its diff would be the whole file.
+        #expect(!store.canReviseWithAI([ids[1]]))
+        #expect(!store.canReviseWithAI(ids))
+        store.reviseDrafts(ids, instructions: "merge")
+        #expect(store.planNotice == RepositoryStore.partsBlockAI)
+        #expect(!store.isRevisingPlan)
     }
 
     @Test func singleCommitStagesItsFilesAndFillsTheField() async throws {

@@ -38,7 +38,8 @@ struct DiffDetailView: View {
 
     /// Staging picked lines works on a file changed in place, in the unified diff.
     private func lineActions(for file: FileStatus) -> DiffLineActions? {
-        guard !DiffPreferences.shared.sideBySide else { return nil }
+        // A planned piece of a split file is neither the index nor the working tree.
+        guard !DiffPreferences.shared.sideBySide, store.selectedPlanPart == nil else { return nil }
         let perform: (DiffLineCommand, Set<DiffLineKey>) -> Void = { command, keys in
             if command == .discard {
                 pendingDiscard = PendingLineDiscard(file: file, keys: keys)

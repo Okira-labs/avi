@@ -225,6 +225,13 @@ public final class AgentBridge {
         if commits.contains(where: { $0.tag?.at != nil }) {
             return .failure(AgentErrorBody(code: .badRequest, message: "A commit's tag goes on that commit; `at` is only for a tag sent without commits."))
         }
+        if let unread = commits.flatMap({ $0.files ?? [] }).first(where: { $0.content == nil && $0.contentFile != nil }) {
+            return .failure(AgentErrorBody(
+                code: .badRequest,
+                message: "`contentFile` is read by the avi command, which sends it as `content`. Send `content` for \(unread.path).",
+                paths: [unread.path]
+            ))
+        }
         let root = URL(fileURLWithPath: repo)
         let canonicalRoot = Self.canonicalPath(root)
         let proposal = AgentProposal(
@@ -232,10 +239,18 @@ public final class AgentBridge {
             session: Self.nonEmpty(params.session) ?? "default",
             title: Self.nonEmpty(params.title),
             commits: commits.map { commit in
-                AgentProposal.Commit(
+                let files = commit.files ?? []
+                var parts: [String: Data] = [:]
+                for file in files {
+                    if let content = file.content {
+                        parts[Self.relativePath(file.path, root: canonicalRoot)] = Data(content.utf8)
+                    }
+                }
+                return AgentProposal.Commit(
                     message: commit.message,
-                    files: (commit.files ?? []).map { Self.relativePath($0, root: canonicalRoot) },
-                    tags: commit.tag.map { [$0.newTag] } ?? []
+                    files: files.map { Self.relativePath($0.path, root: canonicalRoot) },
+                    tags: commit.tag.map { [$0.newTag] } ?? [],
+                    parts: parts
                 )
             },
             replace: params.replace ?? false,

@@ -6,6 +6,9 @@ All notable changes to Avi are documented here. The format is based on
 
 ## [Unreleased]
 
+### Added
+- Agents can split one file across several planned commits, down to single characters: every commit but the last gives the file's content in that commit (`content`, or `contentFile` that `avi` reads), and the last takes the rest. Changes marks each piece "1/2", "2/2" and shows what it adds, **Remove This Part** hands a piece's changes to the next one, and Avi builds such commits in a private index, so your index and working tree stay as they are. **Write Message** writes from the commit's own piece; the AI's Revise, Split, and Rethink stay off for commits that hold a split file.
+
 ## [0.10.9] - 2026-12-10
 
 ### Added

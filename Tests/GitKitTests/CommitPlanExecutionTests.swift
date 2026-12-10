@@ -271,6 +271,122 @@ struct CommitPlanExecutionTests {
         }
     }
 
+    // MARK: Files split across commits
+
+    @Test func aFileSplitAcrossCommitsTakesEachPartInTurn() async throws {
+        try await withTempRepo { repo in
+            try repo.write("log.md", "a\nb\n")
+            try repo.write("other.txt", "v1\n")
+            try await repo.git("add", "-A")
+            try await repo.git("commit", "-q", "-m", "init")
+            try repo.write("log.md", "a1\nb\nc\n")
+            try repo.write("other.txt", "v2\n")
+            let unrelated = "keep\n"
+            try repo.write("staged.txt", unrelated)
+            try await repo.git("add", "staged.txt")
+
+            let plan = FileCommitPlan(commits: [
+                .init(files: ["log.md", "other.txt"], message: "first", parts: ["log.md": Data("a1\nb\n".utf8)]),
+                .init(files: ["log.md"], message: "second")
+            ])
+            try await provider(repo).commitFiles(plan, in: repo.url)
+
+            #expect(try await subjects(repo, count: 2) == ["second", "first"])
+            #expect(try await repo.git("show", "HEAD~1:log.md").stdoutString == "a1\nb\n")
+            #expect(try await repo.git("show", "HEAD~1:other.txt").stdoutString == "v2\n")
+            #expect(try await repo.git("show", "HEAD:log.md").stdoutString == "a1\nb\nc\n")
+            #expect(try String(contentsOf: repo.url.appendingPathComponent("log.md"), encoding: .utf8) == "a1\nb\nc\n")
+            let entries = try await provider(repo).status(in: repo.url).entries
+            #expect(entries.map(\.path) == ["staged.txt"])
+            #expect(entries.first?.index == .added)
+        }
+    }
+
+    @Test func aLastPartLeavesTheRestUnstaged() async throws {
+        try await withTempRepo { repo in
+            try await seed(repo, ["a.txt"])
+            try repo.write("a.txt", "v1\nmore\nrest\n")
+
+            try await provider(repo).commitFiles(
+                FileCommitPlan(commits: [.init(files: ["a.txt"], message: "part", parts: ["a.txt": Data("v1\nmore\n".utf8)])]),
+                in: repo.url
+            )
+
+            #expect(try await repo.git("show", "HEAD:a.txt").stdoutString == "v1\nmore\n")
+            let entry = try #require(try await provider(repo).status(in: repo.url).entries.first)
+            #expect(entry.path == "a.txt")
+            #expect(entry.index == .unmodified)
+            #expect(entry.worktree == .modified)
+        }
+    }
+
+    @Test func aPartOfANewFileWorksBeforeTheFirstCommit() async throws {
+        try await withTempRepo { repo in
+            try repo.write("new.sh", "one\ntwo\n")
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: repo.url.appendingPathComponent("new.sh").path)
+
+            let plan = FileCommitPlan(commits: [
+                .init(files: ["new.sh"], message: "one", parts: ["new.sh": Data("one\n".utf8)]),
+                .init(files: ["new.sh"], message: "two")
+            ])
+            try await provider(repo).commitFiles(plan, in: repo.url)
+
+            #expect(try await repo.git("show", "HEAD~1:new.sh").stdoutString == "one\n")
+            #expect(try await repo.git("ls-tree", "HEAD~1", "new.sh").stdoutString.hasPrefix("100755"))
+            #expect(try await repo.git("show", "HEAD:new.sh").stdoutString == "one\ntwo\n")
+            #expect(try await provider(repo).status(in: repo.url).entries.isEmpty)
+        }
+    }
+
+    @Test func hooksRunForACommitWithParts() async throws {
+        try await withTempRepo { repo in
+            try await seed(repo, ["a.txt"])
+            let hooks = FileManager.default.temporaryDirectory.appendingPathComponent("avi-hooks-\(UUID().uuidString)")
+            try FileManager.default.createDirectory(at: hooks, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: hooks) }
+            let hook = hooks.appendingPathComponent("commit-msg")
+            try "#!/bin/sh\necho 'rejected by hook' >&2; exit 1\n".write(to: hook, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: hook.path)
+            try await repo.git("config", "--local", "core.hooksPath", hooks.path)
+            try repo.write("a.txt", "v2\nmore\n")
+
+            let plan = FileCommitPlan(commits: [.init(files: ["a.txt"], message: "part", parts: ["a.txt": Data("v2\n".utf8)])])
+            do {
+                try await provider(repo).commitFiles(plan, in: repo.url)
+                Issue.record("The hook must stop the plan")
+            } catch let error as CommitPlanError {
+                #expect(error.completed == 0)
+                #expect(error.reason.contains("rejected by hook"))
+            }
+            #expect(try await subjects(repo, count: 1) == ["init"])
+            #expect(try await repo.git("diff", "--cached", "--name-only").stdoutString.isEmpty)
+        }
+    }
+
+    @Test func partDiffShowsWhatOneCommitChanges() async throws {
+        try await withTempRepo { repo in
+            try await seed(repo, ["a.txt"])
+            let diff = try await provider(repo).diff(path: "a.txt", from: Data("a\nb\n".utf8), to: Data("a\nB\nc\n".utf8), options: .standard, in: repo.url)
+            let lines = diff.hunks.flatMap(\.lines).filter { $0.kind != .context }.map(\.text)
+            #expect(lines == ["b", "B", "c"])
+            #expect(try await provider(repo).headContent(of: "a.txt", in: repo.url) == Data("v1\n".utf8))
+            #expect(try await provider(repo).headContent(of: "missing.txt", in: repo.url) == nil)
+        }
+    }
+
+    @Test func partPatchNamesTheFileForAPrompt() async throws {
+        try await withTempRepo { repo in
+            try await seed(repo, ["a.txt"])
+            let patch = try await provider(repo).patch(path: "docs/a.txt", from: Data("a\n".utf8), to: Data("a\nb\n".utf8), in: repo.url)
+            #expect(patch.contains("diff --git a/docs/a.txt b/docs/a.txt"))
+            #expect(patch.contains("--- a/docs/a.txt\n+++ b/docs/a.txt"))
+            #expect(patch.contains("\n+b\n"))
+            #expect(!patch.contains("/old"))
+            let added = try await provider(repo).patch(path: "new.txt", from: nil, to: Data("x\n".utf8), in: repo.url)
+            #expect(added.contains("--- /dev/null\n+++ b/new.txt"))
+        }
+    }
+
     @Test func aLeftoverRebaseHeadDoesNotBlockCommitting() async throws {
         try await withTempRepo { repo in
             try await seed(repo, ["a.txt"])

@@ -41,6 +41,39 @@ public enum DraftSource: Hashable, Sendable {
     }
 }
 
+/// Part of a file's changes that one planned commit takes: the file's
+/// content in that commit. Later commits take the next part, or the rest.
+public struct PlanPart: Equatable, Sendable {
+    public var content: Data
+    /// The part's place among the file's parts, as the agent sent them.
+    /// A commit that comes later in the plan must take a later part.
+    public var sequence: Int
+
+    public init(content: Data, sequence: Int) {
+        self.content = content
+        self.sequence = sequence
+    }
+}
+
+/// The piece of a split file the diff shows: `draft`'s piece of `path`.
+public struct PlanPartSelection: Equatable, Sendable {
+    public let path: String
+    public let draft: UUID
+}
+
+/// Where one commit's piece sits among a split file's pieces, from 1.
+public struct PlanPartPosition: Equatable, Sendable {
+    public let index: Int
+    public let count: Int
+    /// The last piece is a part too, so the rest of the file stays uncommitted.
+    public let restUncommitted: Bool
+
+    public var help: String {
+        let base = "Part \(index) of \(count) of this file's changes"
+        return restUncommitted ? base + ". The rest stays uncommitted." : base
+    }
+}
+
 public struct CommitDraft: Identifiable, Equatable, Sendable {
     public let id: UUID
     public var message: String
@@ -51,14 +84,32 @@ public struct CommitDraft: Identifiable, Equatable, Sendable {
     public var isEdited: Bool
     /// Created on this commit right after it is made.
     public var tags: [NewTag]
+    /// Files this commit takes only part of. A file without a part here
+    /// is taken whole: all of it, or the rest after earlier parts.
+    public var parts: [String: PlanPart]
 
-    public init(id: UUID = UUID(), message: String, files: [String], source: DraftSource, isEdited: Bool = false, tags: [NewTag] = []) {
+    public init(
+        id: UUID = UUID(),
+        message: String,
+        files: [String],
+        source: DraftSource,
+        isEdited: Bool = false,
+        tags: [NewTag] = [],
+        parts: [String: PlanPart] = [:]
+    ) {
         self.id = id
         self.message = message
         self.files = files
         self.source = source
         self.isEdited = isEdited
         self.tags = tags
+        self.parts = parts.filter { files.contains($0.key) }
+    }
+
+    /// Takes `paths` out of this commit, parts included.
+    mutating func remove(_ paths: Set<String>) {
+        files.removeAll(where: paths.contains)
+        parts = parts.filter { !paths.contains($0.key) }
     }
 
     public var subject: String {
@@ -72,6 +123,9 @@ public enum DraftIssue: Equatable, Sendable {
     case emptyMessage
     case noFiles
     case unchanged([String])
+    /// Files whose parts no longer come in order, after the commits were
+    /// moved: a later part, or the whole file, comes first.
+    case partsOutOfOrder([String])
 }
 
 /// A run of consecutive drafts from one source, shown under one heading.
@@ -136,7 +190,17 @@ public struct CommitPlan: Equatable, Sendable {
     }
 
     public func owner(of path: String) -> CommitDraft? {
-        drafts.first { $0.files.contains(path) }
+        drafts.first { $0.files.contains(path) && $0.parts[path] == nil } ?? drafts.first { $0.files.contains(path) }
+    }
+
+    /// Paths split across commits: some commit takes only a part of them.
+    public var splitPaths: Set<String> {
+        Set(drafts.flatMap(\.parts.keys))
+    }
+
+    /// The commits holding `path`, in plan order.
+    public func occurrences(of path: String) -> [CommitDraft] {
+        drafts.filter { $0.files.contains(path) }
     }
 
     /// Changed paths no draft claims, in status order.
@@ -170,7 +234,25 @@ public struct CommitPlan: Equatable, Sendable {
         if !unchanged.isEmpty {
             issues.append(.unchanged(unchanged))
         }
+        let outOfOrder = partsOutOfOrder(in: draft)
+        if !outOfOrder.isEmpty {
+            issues.append(.partsOutOfOrder(outOfOrder))
+        }
         return issues
+    }
+
+    /// Files of `draft` that an earlier commit already takes further: a
+    /// later part, or the whole file.
+    func partsOutOfOrder(in draft: CommitDraft) -> [String] {
+        guard let position = drafts.firstIndex(where: { $0.id == draft.id }) else { return [] }
+        let earlier = drafts[..<position]
+        return draft.files.filter { path in
+            let rank = draft.parts[path]?.sequence ?? .max
+            return earlier.contains { other in
+                guard other.files.contains(path) else { return false }
+                return (other.parts[path]?.sequence ?? .max) >= rank
+            }
+        }
     }
 
     // MARK: - Editing
@@ -179,7 +261,7 @@ public struct CommitPlan: Equatable, Sendable {
     public mutating func addDraft(message: String = "", files: [String] = [], source: DraftSource = .manual) -> UUID {
         let moving = Set(files)
         for index in drafts.indices where drafts[index].files.contains(where: moving.contains) {
-            drafts[index].files.removeAll(where: moving.contains)
+            drafts[index].remove(moving)
             drafts[index].isEdited = true
         }
         let draft = CommitDraft(message: message, files: files, source: source, isEdited: source == .manual)
@@ -216,6 +298,7 @@ public struct CommitPlan: Equatable, Sendable {
     }
 
     /// Moves `paths` to `target`, taking them from whichever drafts hold them.
+    /// A file split across commits comes back together, whole, in `target`.
     /// Returns the id of the draft that received them, if any.
     @discardableResult
     public mutating func move(_ paths: [String], to target: DraftMoveTarget) -> UUID? {
@@ -225,7 +308,7 @@ public struct CommitPlan: Equatable, Sendable {
             return nil
         }
         for index in drafts.indices where drafts[index].files.contains(where: moving.contains) {
-            drafts[index].files.removeAll(where: moving.contains)
+            drafts[index].remove(moving)
             drafts[index].isEdited = true
         }
         switch target {
@@ -251,9 +334,19 @@ public struct CommitPlan: Equatable, Sendable {
         drafts = before + replacements + after
     }
 
+    /// Takes one part of a split file out of a commit. Its changes then go
+    /// with the file's next part, or stay uncommitted when it was the last.
+    public mutating func removePart(_ path: String, from id: UUID) {
+        guard let index = drafts.firstIndex(where: { $0.id == id }), drafts[index].parts[path] != nil else { return }
+        drafts[index].remove([path])
+        drafts[index].isEdited = true
+    }
+
     /// Folds `id` into its neighbour (`next` or previous): the files join the
     /// neighbour and both messages stay, one after the other, for you to edit.
-    /// Both commits' tags go on the merged one. Returns the surviving draft's id.
+    /// Both commits' tags go on the merged one. A file both hold keeps the
+    /// later commit's part, which already contains the earlier one.
+    /// Returns the surviving draft's id.
     @discardableResult
     public mutating func merge(_ id: UUID, withNext next: Bool) -> UUID? {
         guard let index = drafts.firstIndex(where: { $0.id == id }) else { return nil }
@@ -262,6 +355,9 @@ public struct CommitPlan: Equatable, Sendable {
         let (first, second) = next ? (index, other) : (other, index)
         var merged = drafts[first]
         merged.files += drafts[second].files.filter { !merged.files.contains($0) }
+        for path in drafts[second].files {
+            merged.parts[path] = drafts[second].parts[path]
+        }
         let messages = [drafts[first].message, drafts[second].message]
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
@@ -330,7 +426,12 @@ public struct CommitPlan: Equatable, Sendable {
     public func fileCommitPlan(for ids: [UUID]) -> FileCommitPlan {
         let chosen = Set(ids)
         return FileCommitPlan(commits: drafts.filter { chosen.contains($0.id) }.map {
-            FileCommitPlan.Commit(files: $0.files, message: $0.message.trimmingCharacters(in: .whitespacesAndNewlines), tags: $0.tags)
+            FileCommitPlan.Commit(
+                files: $0.files,
+                message: $0.message.trimmingCharacters(in: .whitespacesAndNewlines),
+                tags: $0.tags,
+                parts: $0.parts.mapValues(\.content)
+            )
         })
     }
 

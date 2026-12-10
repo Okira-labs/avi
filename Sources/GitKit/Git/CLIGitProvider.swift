@@ -690,12 +690,16 @@ public struct CLIGitProvider: GitProviding {
             var tagFailures: [FileCommitPlan.TagFailure] = []
             do {
                 for commit in commits {
-                    // `commit --only` accepts only paths Git already knows about.
-                    let newFiles = commit.files.filter { untracked.contains($0) }
-                    for chunk in newFiles.chunked(into: 200) {
-                        try await scoped.run(["--literal-pathspecs", "add", "--"] + chunk, in: repository)
+                    if commit.parts.isEmpty {
+                        // `commit --only` accepts only paths Git already knows about.
+                        let newFiles = commit.files.filter { untracked.contains($0) }
+                        for chunk in newFiles.chunked(into: 200) {
+                            try await scoped.run(["--literal-pathspecs", "add", "--"] + chunk, in: repository)
+                        }
+                        try await scoped.commitOnly(commit, in: repository)
+                    } else {
+                        try await scoped.commitWithParts(commit, in: repository)
                     }
-                    try await scoped.commitOnly(commit, in: repository)
                     completed += 1
                     // HEAD is this commit until the next one: nothing else runs in between.
                     for tag in commit.tags {
@@ -737,6 +741,110 @@ public struct CLIGitProvider: GitProviding {
     }
 
     static let inlinePathspecLimit = 100
+
+    /// Commits a commit that takes only part of some files. It builds the
+    /// commit in a private index: HEAD's tree, the working-tree content of its
+    /// whole files, and the given content of its parts. Hooks run as for any
+    /// commit. Afterwards the real index takes the committed content of those
+    /// paths, as `commit --only` leaves it, so the rest of a split file shows
+    /// as unstaged; the working tree is never touched.
+    private func commitWithParts(_ commit: FileCommitPlan.Commit, in repository: URL) async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("avi-part-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        var environment = gitEnvironment()
+        environment["GIT_INDEX_FILE"] = folder.appendingPathComponent("index").path
+
+        let head = try await execute(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"], in: repository)
+        let hasHead = head.exitCode == 0
+        try await run(hasHead ? ["read-tree", "HEAD"] : ["read-tree", "--empty"], in: repository, environment: environment)
+
+        let wholeFiles = commit.files.filter { commit.parts[$0] == nil }
+        for chunk in wholeFiles.chunked(into: 200) {
+            try await run(["--literal-pathspecs", "add", "-A", "--"] + chunk, in: repository, environment: environment)
+        }
+        for (index, path) in commit.files.enumerated() {
+            guard let content = commit.parts[path] else { continue }
+            let file = folder.appendingPathComponent("part-\(index)")
+            try content.write(to: file)
+            // --path applies the file's clean filters and attributes, as `git add` would.
+            let blob = try await run(["hash-object", "-w", "--path=\(path)", "--", file.path], in: repository)
+                .stdoutString.trimmingCharacters(in: .whitespacesAndNewlines)
+            let mode = try await partMode(path, hasHead: hasHead, in: repository)
+            try await run(["update-index", "--add", "--cacheinfo", "\(mode),\(blob),\(path)"], in: repository, environment: environment)
+        }
+
+        try await run(["commit", "-m", commit.message], in: repository, environment: environment)
+        for chunk in commit.files.chunked(into: 200) {
+            try await run(["--literal-pathspecs", "reset", "-q", "HEAD", "--"] + chunk, in: repository)
+        }
+    }
+
+    /// The mode a part is committed with: the working-tree file's, else HEAD's.
+    private func partMode(_ path: String, hasHead: Bool, in repository: URL) async throws -> String {
+        let url = repository.appendingPathComponent(path)
+        if let permissions = try? FileManager.default.attributesOfItem(atPath: url.path)[.posixPermissions] as? Int {
+            return permissions & 0o111 != 0 ? "100755" : "100644"
+        }
+        if hasHead {
+            let entry = try await run(["--literal-pathspecs", "ls-tree", "HEAD", "--", path], in: repository).stdoutString
+            if let mode = entry.split(separator: " ").first, mode == "100755" {
+                return "100755"
+            }
+        }
+        return "100644"
+    }
+
+    /// The diff between two versions of `path`, each given as content or nil
+    /// for a file that does not exist, as one commit of a split file would
+    /// change it.
+    public func diff(path: String, from base: Data?, to content: Data?, options: DiffOptions, in _: URL) async throws -> FileDiff {
+        try await DiffParser.parse(versionDiff(path: path, from: base, to: content, flags: options.arguments))
+    }
+
+    /// The same change as a patch whose headers name `path`, for an AI prompt.
+    public func patch(path: String, from base: Data?, to content: Data?, in _: URL) async throws -> String {
+        try await versionDiff(path: path, from: base, to: content, flags: [])
+    }
+
+    /// `git diff --no-index` of two versions written to a private folder and
+    /// run there, so the headers read `a/old` and `b/new`; they are renamed to
+    /// `path`. Git treats the folder as no repository, so nothing is read from
+    /// or written to the user's one.
+    private func versionDiff(path: String, from base: Data?, to content: Data?, flags: [String]) async throws -> String {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("avi-part-diff-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        func side(_ data: Data?, _ name: String) throws -> String {
+            guard let data else { return "/dev/null" }
+            try data.write(to: folder.appendingPathComponent(name))
+            return name
+        }
+        // --no-index exits 1 when the files differ.
+        let result = try await run(
+            ["diff", "--no-index", "--no-color", "--no-ext-diff"] + flags + ["--", side(base, "old"), side(content, "new")],
+            in: folder,
+            allowedExitCodes: [0, 1]
+        )
+        return result.stdoutString.split(separator: "\n", omittingEmptySubsequences: false).map { line in
+            switch line {
+            case "diff --git a/old b/new", "diff --git a/old b/old", "diff --git a/new b/new":
+                return "diff --git a/\(path) b/\(path)"
+            case "--- a/old":
+                return "--- a/\(path)"
+            case "+++ b/new":
+                return "+++ b/\(path)"
+            default:
+                return String(line)
+            }
+        }.joined(separator: "\n")
+    }
+
+    /// The content of `path` at HEAD, or nil when HEAD does not have it.
+    public func headContent(of path: String, in repository: URL) async throws -> Data? {
+        let result = try await execute(["cat-file", "blob", "HEAD:\(path)"], in: repository)
+        return result.exitCode == 0 ? result.stdout : nil
+    }
 
     /// Refuses while a merge, rebase, cherry-pick, or revert is unfinished: a
     /// commit made then has different semantics from a normal one. A rebase

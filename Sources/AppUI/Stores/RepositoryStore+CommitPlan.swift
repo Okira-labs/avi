@@ -64,6 +64,7 @@ public extension RepositoryStore {
             case .emptyMessage: return "Commit \(number) needs a message"
             case .noFiles: return "Commit \(number) has no files"
             case .unchanged: return "Commit \(number) has unchanged files"
+            case .partsOutOfOrder: return "Commit \(number) takes a part that an earlier commit already went past"
             }
         }
         return nil
@@ -113,10 +114,17 @@ public extension RepositoryStore {
         selectedDraftID = id
     }
 
-    /// Shows the complete change a draft would commit: the working-tree copy against HEAD.
-    func selectPlanFile(_ path: String) async {
+    /// Shows the complete change a draft would commit: the working-tree copy
+    /// against HEAD, or for a file split across commits, what this commit's
+    /// piece adds to the piece before it.
+    func selectPlanFile(_ path: String, in draftID: UUID? = nil) async {
         guard let file = entry(forPlanPath: path) else {
             await select(nil)
+            return
+        }
+        let draftID = draftID ?? commitPlan.owner(of: path)?.id
+        if let draftID, commitPlan.splitPaths.contains(path), commitPlan.draft(id: draftID)?.files.contains(path) == true {
+            await select(file, source: .head, part: PlanPartSelection(path: path, draft: draftID))
             return
         }
         let source: DiffSource
@@ -206,6 +214,38 @@ public extension RepositoryStore {
         }
     }
 
+    func removePart(_ path: String, from id: UUID) {
+        commitPlan.removePart(path, from: id)
+        if selectedPlanPart == PlanPartSelection(path: path, draft: id) {
+            Task { await selectPlanFile(path) }
+        }
+    }
+
+    /// Where `draft`'s piece of `path` sits among the file's pieces, or nil
+    /// for a file that is not split.
+    func partPosition(of path: String, in draft: UUID) -> PlanPartPosition? {
+        let pieces = commitPlan.occurrences(of: path)
+        guard pieces.count > 1 || pieces.contains(where: { $0.parts[path] != nil }),
+              let index = pieces.firstIndex(where: { $0.id == draft }) else { return nil }
+        let restUncommitted = pieces.last?.parts[path] != nil
+        return PlanPartPosition(index: index + 1, count: pieces.count, restUncommitted: restUncommitted && index == pieces.count - 1)
+    }
+
+    /// The two sides a split file's piece is shown between: the piece before
+    /// it, or HEAD, and this piece, or the working-tree file for the rest.
+    func partDiffSides(_ selection: PlanPartSelection, root: URL) async throws -> (base: Data?, content: Data?)? {
+        let pieces = commitPlan.occurrences(of: selection.path)
+        guard let index = pieces.firstIndex(where: { $0.id == selection.draft }) else { return nil }
+        let base: Data? = if index > 0, let previous = pieces[index - 1].parts[selection.path] {
+            previous.content
+        } else {
+            try await git.headContent(of: selection.path, in: root)
+        }
+        let content = pieces[index].parts[selection.path]?.content
+            ?? (try? Data(contentsOf: root.appendingPathComponent(selection.path)))
+        return (base, content)
+    }
+
     func discardPlan() {
         commitPlan = CommitPlan()
         selectedDraftID = nil
@@ -239,6 +279,10 @@ public extension RepositoryStore {
         let chosen = Set(ids)
         let ordered = commitPlan.drafts.filter { chosen.contains($0.id) }.map(\.id)
         guard !ordered.isEmpty else { return }
+        if let blocker = earlierPartBlocker(for: chosen) {
+            errorMessage = blocker
+            return
+        }
         let plan = commitPlan.fileCommitPlan(for: ordered)
         let tagNames = plan.commits.flatMap(\.tags).map(\.name)
         planProgress = PlanProgress(completed: 0, total: ordered.count)
@@ -271,6 +315,20 @@ public extension RepositoryStore {
         if let failure {
             errorMessage = failure
         }
+    }
+
+    /// Why the chosen drafts cannot go before the rest: one of their files
+    /// has an earlier part in a commit that is not chosen, and committing the
+    /// later content first would undo that part.
+    func earlierPartBlocker(for chosen: Set<UUID>) -> String? {
+        for (position, draft) in commitPlan.drafts.enumerated() where chosen.contains(draft.id) {
+            for path in draft.files {
+                guard let earlier = commitPlan.drafts[..<position].first(where: { !chosen.contains($0.id) && $0.files.contains(path) }),
+                      let number = stackNumber(ofDraft: earlier.id) else { continue }
+                return "Commit \(number) takes an earlier part of \(path), so commit it first."
+            }
+        }
+        return nil
     }
 
     // MARK: One at a time
@@ -315,6 +373,17 @@ public extension RepositoryStore {
     }
 
     static let splitSuggestion = "Split these changes into commits, one per logical change."
+
+    /// Why AI help is off for commits that take part of a file: the AI
+    /// regroups whole files and would lose the split.
+    static let partsBlockAI = "The AI works with whole files, so it cannot rework commits with a file split across commits."
+
+    /// Whether AI help can rework `ids`: none of them holds a file split
+    /// across commits, whose diff the AI would see whole.
+    func canReviseWithAI(_ ids: [UUID]) -> Bool {
+        let split = commitPlan.splitPaths
+        return !commitPlan.drafts.contains { ids.contains($0.id) && $0.files.contains(where: split.contains) }
+    }
 
     /// Changes Split into Commits works on: the staged files Commit 1 holds.
     /// You decide what the AI may group by staging it; unstaged changes stay
@@ -361,6 +430,10 @@ public extension RepositoryStore {
     func reviseDrafts(_ ids: [UUID], instructions: String, discardOnFailure: Bool = false) {
         let targets = commitPlan.drafts.filter { ids.contains($0.id) }
         guard let root, !targets.isEmpty else { return }
+        guard canReviseWithAI(targets.map(\.id)) else {
+            planNotice = Self.partsBlockAI
+            return
+        }
         let config = ConfigStore.shared.config.ai
         planAITask?.cancel()
         revisingDraftIDs = Set(targets.map(\.id))
@@ -408,6 +481,19 @@ public extension RepositoryStore {
         }
     }
 
+    /// The change `draft` commits, as one diff: whole files against HEAD,
+    /// and for a file split across commits only this commit's piece.
+    func draftDiff(_ draft: CommitDraft, root: URL) async throws -> String {
+        let split = commitPlan.splitPaths
+        let whole = draft.files.filter { !split.contains($0) }
+        var diff = whole.isEmpty ? "" : try await git.workingTreeDiff(paths: whole, in: root)
+        for path in draft.files where split.contains(path) {
+            guard let sides = try await partDiffSides(PlanPartSelection(path: path, draft: draft.id), root: root) else { continue }
+            diff += try await git.patch(path: path, from: sides.base, to: sides.content, in: root)
+        }
+        return diff
+    }
+
     /// Removes drafts you have not touched, putting their files back where they were.
     func discardUntouchedDrafts(_ ids: [UUID]) {
         let untouched = Set(ids.filter { commitPlan.draft(id: $0)?.isEdited == false })
@@ -429,7 +515,7 @@ public extension RepositoryStore {
             guard let self else { return }
             defer { self.revisingDraftIDs = [] }
             do {
-                let diff = try await git.workingTreeDiff(paths: draft.files, in: root)
+                let diff = try await draftDiff(draft, root: root)
                 let context = PromptContext(
                     stagedDiff: Self.clipped(diff),
                     branch: branch?.name ?? "",
@@ -544,11 +630,14 @@ public struct AgentProposal: Equatable, Sendable {
         public let files: [String]
         /// Created on this commit once you make it.
         public let tags: [NewTag]
+        /// Files this commit takes only part of: their content in this commit.
+        public let parts: [String: Data]
 
-        public init(message: String, files: [String], tags: [NewTag] = []) {
+        public init(message: String, files: [String], tags: [NewTag] = [], parts: [String: Data] = [:]) {
             self.message = message
             self.files = files
             self.tags = tags
+            self.parts = parts
         }
     }
 
@@ -607,6 +696,8 @@ public enum ProposalRejection: Error, Equatable, Sendable {
     /// A tag of that name exists, or `owner`'s pending proposal creates it.
     case tagExists(name: String, owner: String?)
     case unknownRevision(String)
+    /// A part names a file that cannot be split: a side of a rename or a link.
+    case invalidPart(path: String, problem: String)
 }
 
 extension ProposalRejection: LocalizedError {
@@ -621,7 +712,8 @@ extension ProposalRejection: LocalizedError {
         case .unknownPaths(let paths, _):
             return "These paths have no changes: \(paths.joined(separator: ", "))"
         case .duplicatePaths(let paths):
-            return "Each file can be in only one commit: \(paths.joined(separator: ", "))"
+            return "A file can come in several commits only as parts: every commit but the last one that lists it must give its content. "
+                + "Taken whole too early: \(paths.joined(separator: ", "))"
         case .conflicts(let paths):
             return "The repository has unresolved conflicts: \(paths.joined(separator: ", "))"
         case .fileClaimed(let owners):
@@ -643,6 +735,8 @@ extension ProposalRejection: LocalizedError {
             return "The repository already has a tag named \(name)."
         case .unknownRevision(let revision):
             return "No commit in this repository is named \"\(revision)\"."
+        case .invalidPart(let path, let problem):
+            return "\(path) cannot be split across commits: \(problem)"
         }
     }
 }
@@ -674,20 +768,40 @@ public extension RepositoryStore {
             try checkTagIsFree(tag.name, for: proposal.source)
         }
 
+        let changed = changedPathSet
+        let partPaths = Set(proposal.commits.flatMap(\.parts.keys))
+        let unknownParts = partPaths.filter { !changed.contains($0) }.sorted()
+        guard unknownParts.isEmpty else { throw ProposalRejection.unknownPaths(unknownParts, changed: planChangedPaths) }
+        for path in partPaths.sorted() {
+            if let problem = unsplittable(path, root: root) {
+                throw ProposalRejection.invalidPart(path: path, problem: problem)
+            }
+        }
         let commits = proposal.commits.map { commit in
             AgentProposal.Commit(
                 message: commit.message.trimmingCharacters(in: .whitespacesAndNewlines),
                 files: withRenamePartners(commit.files),
-                tags: commit.tags
+                tags: commit.tags,
+                parts: commit.parts
             )
         }
         let listed = commits.flatMap(\.files)
-        let changed = changedPathSet
         let unknown = orderedUnique(listed.filter { !changed.contains($0) })
         guard unknown.isEmpty else { throw ProposalRejection.unknownPaths(unknown, changed: planChangedPaths) }
-        var seen = Set<String>()
-        let duplicates = orderedUnique(listed.filter { !seen.insert($0).inserted })
-        guard duplicates.isEmpty else { throw ProposalRejection.duplicatePaths(duplicates) }
+        // A file may come again only after parts: once a commit takes it whole, nothing is left.
+        var whole = Set<String>()
+        var duplicates: [String] = []
+        for commit in commits {
+            for path in commit.files {
+                if whole.contains(path) {
+                    duplicates.append(path)
+                }
+                if commit.parts[path] == nil {
+                    whole.insert(path)
+                }
+            }
+        }
+        guard duplicates.isEmpty else { throw ProposalRejection.duplicatePaths(orderedUnique(duplicates)) }
 
         let source = proposal.source
         let listedSet = Set(listed)
@@ -746,7 +860,8 @@ public extension RepositoryStore {
 
         // A message without files is for whatever is staged, so staged files are expected.
         let messageOnly = commits.count == 1 && commits[0].files.isEmpty
-        if owners.isEmpty, commits.count == 1, !othersPending, !otherField, messageOnly || !stagedElsewhere {
+        // Parts wait in the plan, which never touches the index.
+        if owners.isEmpty, commits.count == 1, partPaths.isEmpty, !othersPending, !otherField, messageOnly || !stagedElsewhere {
             if revealPlan {
                 reveal()
             }
@@ -781,7 +896,7 @@ public extension RepositoryStore {
             var emptied = Set<UUID>()
             for index in commitPlan.drafts.indices where commitPlan.drafts[index].source.groupKey != source.groupKey {
                 guard commitPlan.drafts[index].files.contains(where: listedSet.contains) else { continue }
-                commitPlan.drafts[index].files.removeAll(where: listedSet.contains)
+                commitPlan.drafts[index].remove(listedSet)
                 commitPlan.drafts[index].isEdited = true
                 if commitPlan.drafts[index].files.isEmpty {
                     emptied.insert(commitPlan.drafts[index].id)
@@ -791,7 +906,15 @@ public extension RepositoryStore {
             let transferred = owners.keys.sorted().map { "\($0) (\(owners[$0] ?? "?"))" }.joined(separator: ", ")
             notes.append("Transferred these files with --take-over: \(transferred). Unrelated proposals were kept.")
         }
-        let drafts = commits.map { CommitDraft(message: $0.message, files: $0.files, source: source, tags: $0.tags) }
+        var partCounts: [String: Int] = [:]
+        let drafts = commits.map { commit in
+            var parts: [String: PlanPart] = [:]
+            for (path, content) in commit.parts where commit.files.contains(path) {
+                parts[path] = PlanPart(content: content, sequence: partCounts[path, default: 0])
+                partCounts[path, default: 0] += 1
+            }
+            return CommitDraft(message: commit.message, files: commit.files, source: source, tags: commit.tags, parts: parts)
+        }
         tagProposals.removeAll { $0.source.groupKey == source.groupKey && tagNames.contains($0.tag.name) }
         commitPlan.replaceDrafts(from: source, with: drafts)
         hasUnseenProposal = true
@@ -926,6 +1049,19 @@ extension RepositoryStore {
 
     func fieldWasEdited(_ field: FieldProposal) -> Bool {
         field.inField && (commitMessage.trimmingCharacters(in: .whitespacesAndNewlines) != field.message || commitTags != field.tags)
+    }
+
+    /// Why `path` cannot be split across commits, or nil when it can: a
+    /// rename goes into one commit whole, and a link has no lines to split.
+    func unsplittable(_ path: String, root: URL) -> String? {
+        if entries.contains(where: { $0.index == .renamed && ($0.path == path || $0.originalPath == path) }) {
+            return "it is part of a rename, which goes into one commit whole."
+        }
+        let url = root.appendingPathComponent(path)
+        if let type = try? FileManager.default.attributesOfItem(atPath: url.path)[.type] as? FileAttributeType, type == .typeSymbolicLink {
+            return "it is a symbolic link."
+        }
+        return nil
     }
 
     /// Both sides of a staged rename travel together.

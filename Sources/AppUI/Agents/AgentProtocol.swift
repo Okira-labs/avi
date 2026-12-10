@@ -5,8 +5,9 @@ import GitKit
 /// JSON response back, each on a single line. Version 1.
 public enum AgentProtocol {
     public static let version = 1
-    /// Largest request the app reads, so a stuck or hostile client cannot grow memory.
-    public static let maxRequestBytes = 1 << 20
+    /// Largest request the app reads, so a stuck or hostile client cannot grow
+    /// memory. Room for the content of files split across commits.
+    public static let maxRequestBytes = 16 << 20
 
     public static let encoder: JSONEncoder = {
         let encoder = JSONEncoder()
@@ -84,14 +85,67 @@ public struct AgentCommit: Codable, Equatable, Sendable {
     public var message: String
     /// Paths relative to the repository root. Empty or missing: fill the
     /// message only, for whatever is already staged.
-    public var files: [String]?
+    public var files: [AgentFile]?
     /// Created on this commit once the user makes it.
     public var tag: AgentTag?
 
-    public init(message: String, files: [String]? = nil, tag: AgentTag? = nil) {
+    public init(message: String, files: [AgentFile]? = nil, tag: AgentTag? = nil) {
         self.message = message
         self.files = files
         self.tag = tag
+    }
+
+    public init(message: String, paths: [String], tag: AgentTag? = nil) {
+        self.init(message: message, files: paths.map { AgentFile(path: $0) }, tag: tag)
+    }
+}
+
+/// A file in a proposed commit, written `"path"` or as an object. With
+/// `content` the commit takes only part of the file: the file as it should
+/// be in this commit. A later commit may list the file again for the next
+/// part, or plainly for the rest. `contentFile` names a file the `avi` CLI
+/// reads into `content` before sending; Avi itself never reads it.
+public struct AgentFile: Codable, Equatable, Sendable {
+    public var path: String
+    public var content: String?
+    public var contentFile: String?
+
+    public init(path: String, content: String? = nil, contentFile: String? = nil) {
+        self.path = path
+        self.content = content
+        self.contentFile = contentFile
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case path
+        case content
+        case contentFile
+    }
+
+    public init(from decoder: any Decoder) throws {
+        if let path = try? decoder.singleValueContainer().decode(String.self) {
+            self.init(path: path)
+            return
+        }
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        try self.init(
+            path: container.decode(String.self, forKey: .path),
+            content: container.decodeIfPresent(String.self, forKey: .content),
+            contentFile: container.decodeIfPresent(String.self, forKey: .contentFile)
+        )
+    }
+
+    /// A whole file stays a plain string, as Avis before parts expect it.
+    public func encode(to encoder: any Encoder) throws {
+        if content == nil, contentFile == nil {
+            var container = encoder.singleValueContainer()
+            try container.encode(path)
+            return
+        }
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(path, forKey: .path)
+        try container.encodeIfPresent(content, forKey: .content)
+        try container.encodeIfPresent(contentFile, forKey: .contentFile)
     }
 }
 
@@ -247,6 +301,7 @@ public enum AgentErrorCode: String, Codable, Sendable {
     case invalidTag = "invalid_tag"
     case tagExists = "tag_exists"
     case unknownRevision = "unknown_revision"
+    case invalidPart = "invalid_part"
     case failed
 }
 
@@ -297,6 +352,14 @@ extension AgentErrorBody {
             self.init(code: .tagExists, message: message)
         case .unknownRevision:
             self.init(code: .unknownRevision, message: message)
+        case .invalidPart(let path, _):
+            self.init(code: .invalidPart, message: message, paths: [path])
         }
+    }
+}
+
+extension AgentFile: ExpressibleByStringLiteral {
+    public init(stringLiteral path: String) {
+        self.init(path: path)
     }
 }

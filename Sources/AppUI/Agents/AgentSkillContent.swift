@@ -76,8 +76,15 @@ enum AgentSkillContent {
     - Read `git status --short` and the diff. Propose only files you changed in
       this session. Leave out other people's work, local configuration, secrets,
       and build output.
-    - Group files by logical change. Each file belongs to one commit. Order the
-      commits so each one builds on the one before it.
+    - Group files by logical change. Order the commits so each one builds on
+      the one before it.
+    - A file with changes for several commits can be split, down to single
+      characters: in every commit but the last that lists it, give the file as
+      `{"path": "...", "contentFile": "/tmp/part"}`, where that file holds the
+      content the file should have in that commit (or inline `"content"`).
+      The last commit lists the path plainly and takes the rest. Write part
+      files to a fresh `mktemp -d` folder. Renames and symbolic links cannot
+      be split (`invalid_part`).
     - Follow the repository's commit conventions. Without any, use Conventional
       Commits: `type(scope): summary` in the imperative, at most 72 characters, no
       trailing period, and a body wrapped at 72 that explains why.

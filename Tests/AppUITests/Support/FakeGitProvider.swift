@@ -283,6 +283,20 @@ public final class FakeGitProvider: GitProviding, @unchecked Sendable {
     }
 
     /// Diff text returned for any paths, and the paths asked for.
+    /// File contents at HEAD, by path, for split-file pieces.
+    public var headContents: [String: Data] = [:]
+    /// Pieces `patch(path:from:to:)` was asked for: path, base, content.
+    public private(set) var patchCalls: [(path: String, base: Data?, content: Data?)] = []
+
+    public func headContent(of path: String, in _: URL) async throws -> Data? {
+        headContents[path]
+    }
+
+    public func patch(path: String, from base: Data?, to content: Data?, in _: URL) async throws -> String {
+        patchCalls.append((path, base, content))
+        return "piece of \(path)\n"
+    }
+
     public var workingTreeDiffText = "diff --git a/file b/file"
     public private(set) var workingTreeDiffCalls: [[String]] = []
 

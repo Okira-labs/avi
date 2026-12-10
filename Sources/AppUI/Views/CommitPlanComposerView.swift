@@ -121,20 +121,26 @@ struct CommitPlanComposerView: View {
         let index = drafts.firstIndex { $0.id == draft.id } ?? 0
         let isLast = index == drafts.count - 1
         let aiReady = store.canUseAIForPlan && !store.isRevisingPlan && !store.isApplyingPlan
+        let wholeFiles = store.canReviseWithAI([draft.id])
+        let allWhole = store.canReviseWithAI(drafts.map(\.id))
         let aiHelp = store.canUseAIForPlan ? nil : "Turn on AI in Settings > AI Commit Messages"
+        let partsHelp = "The AI works with whole files, so it leaves commits with a file split across commits alone"
         return HStack(spacing: 6) {
-            actionButton("Write Message", symbol: "character.bubble", compact: compact, help: aiHelp ?? "Let the AI write this commit's message from its changes") {
+            actionButton("Write Message", symbol: "character.bubble", compact: compact,
+                         help: aiHelp ?? "Let the AI write this commit's message from its changes") {
                 store.improveMessage(forDraft: draft.id)
             }
             .disabled(!aiReady || draft.files.isEmpty)
-            actionButton("Revise…", symbol: "square.and.pencil", compact: compact, help: aiHelp ?? "Tell the AI how to change this commit") {
+            actionButton("Revise…", symbol: "square.and.pencil", compact: compact,
+                         help: aiHelp ?? (wholeFiles ? "Tell the AI how to change this commit" : partsHelp)) {
                 store.requestRevision(of: [draft.id])
             }
-            .disabled(!aiReady)
-            actionButton("Split…", symbol: "square.split.2x1", compact: compact, help: aiHelp ?? "Have the AI split this commit into smaller ones") {
+            .disabled(!aiReady || !wholeFiles)
+            actionButton("Split…", symbol: "square.split.2x1", compact: compact,
+                         help: aiHelp ?? (wholeFiles ? "Have the AI split this commit into smaller ones" : partsHelp)) {
                 store.requestRevision(of: [draft.id], suggestion: "Split this commit into smaller commits, one per logical change.")
             }
-            .disabled(!aiReady || draft.files.count < 2)
+            .disabled(!aiReady || !wholeFiles || draft.files.count < 2)
             Menu {
                 Button("Move Up") {
                     store.moveDraft(draft.id, by: -1)
@@ -169,10 +175,11 @@ struct CommitPlanComposerView: View {
             .help("Move, merge, or delete this commit")
             .accessibilityLabel("Arrange")
             Spacer(minLength: 8)
-            actionButton("Rethink All…", symbol: "rectangle.3.group", compact: compact, help: aiHelp ?? "Tell the AI how to regroup every planned commit") {
+            actionButton("Rethink All…", symbol: "rectangle.3.group", compact: compact,
+                         help: aiHelp ?? (allWhole ? "Tell the AI how to regroup every planned commit" : partsHelp)) {
                 store.requestRevision(of: drafts.map(\.id))
             }
-            .disabled(!aiReady || drafts.count < 2)
+            .disabled(!aiReady || !allWhole || drafts.count < 2)
         }
         .disabled(store.isApplyingPlan)
     }
@@ -216,7 +223,7 @@ struct CommitPlanComposerView: View {
                         store.deleteDraft(draft.id)
                     }
                     .controlSize(.small)
-                case .emptyMessage:
+                case .emptyMessage, .partsOutOfOrder:
                     EmptyView()
                 }
             }
@@ -232,6 +239,9 @@ struct CommitPlanComposerView: View {
         case .unchanged(let paths):
             let names = paths.prefix(3).joined(separator: ", ")
             return paths.count > 3 ? "No longer changed: \(names) and \(paths.count - 3) more" : "No longer changed: \(names)"
+        case .partsOutOfOrder(let paths):
+            let names = paths.prefix(3).joined(separator: ", ")
+            return "An earlier commit already takes more of \(names). Move this commit back above it."
         }
     }
 

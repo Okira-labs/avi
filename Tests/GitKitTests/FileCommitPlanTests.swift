@@ -1,3 +1,4 @@
+import Foundation
 @testable import GitKit
 import Testing
 
@@ -62,6 +63,36 @@ struct FileCommitPlanTests {
 
     @Test func literalLookingNameIsAcceptedWhenItReallyChanged() throws {
         _ = try plan([["[draft]*.swift"]]).resolved(against: status([modified("[draft]*.swift")]))
+    }
+
+    @Test func aFileMayComeAgainAfterAPart() throws {
+        let split = FileCommitPlan(commits: [
+            .init(files: ["a.swift"], message: "one", parts: ["a.swift": Data("1".utf8)]),
+            .init(files: ["a.swift"], message: "two", parts: ["a.swift": Data("12".utf8)]),
+            .init(files: ["a.swift", "b.swift"], message: "rest")
+        ])
+        let resolved = try split.resolved(against: status([modified("a.swift"), modified("b.swift")]))
+        #expect(resolved.map(\.files) == [["a.swift"], ["a.swift"], ["a.swift", "b.swift"]])
+        #expect(resolved[0].parts["a.swift"] == Data("1".utf8))
+        #expect(resolved[2].parts.isEmpty)
+    }
+
+    @Test func nothingComesAfterAFileTakenWhole() {
+        let late = FileCommitPlan(commits: [
+            .init(files: ["a.swift"], message: "whole"),
+            .init(files: ["a.swift"], message: "part", parts: ["a.swift": Data("1".utf8)])
+        ])
+        #expect(throws: FileCommitPlan.ValidationError.duplicatePaths(["a.swift"])) {
+            try late.resolved(against: status([modified("a.swift")]))
+        }
+    }
+
+    @Test func aRenameCannotBeSplit() {
+        let rename = FileStatus(path: "new.swift", originalPath: "old.swift", index: .renamed, worktree: .unmodified)
+        let split = FileCommitPlan(commits: [.init(files: ["new.swift"], message: "part", parts: ["new.swift": Data("1".utf8)])])
+        #expect(throws: FileCommitPlan.ValidationError.invalidPart("new.swift")) {
+            try split.resolved(against: status([rename]))
+        }
     }
 
     private func plan(_ files: [[String]]) -> FileCommitPlan {

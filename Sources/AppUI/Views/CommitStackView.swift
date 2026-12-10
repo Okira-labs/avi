@@ -200,7 +200,7 @@ struct CommitStackView: View {
                     return arrowTarget(
                         moving: direction,
                         rows: rows,
-                        files: Set(rows.filter { PlanRowTag.path(of: $0) != nil }),
+                        files: Set(rows.filter { PlanRowTag.path(of: $0) != nil || PlanRowTag.part(of: $0) != nil }),
                         selection: selection
                     )
                 } didMove: { tag in
@@ -225,7 +225,7 @@ struct CommitStackView: View {
         }
         for draft in store.commitPlan.groups.flatMap(\.drafts) {
             rows.append(PlanRowTag.draft(draft.id))
-            rows += displayedFiles(of: draft).map(PlanRowTag.file)
+            rows += displayedFiles(of: draft).map { PlanRowTag.planFile($0, in: draft) }
         }
         return rows
     }
@@ -360,7 +360,11 @@ struct CommitStackView: View {
                 }
         }
         ForEach(displayedFiles(of: draft), id: \.self) { path in
-            draftFileRow(path, owner: draft, number: number)
+            if draft.parts[path] != nil {
+                draftPartRow(path, owner: draft, number: number)
+            } else {
+                draftFileRow(path, owner: draft, number: number)
+            }
         }
     }
 
@@ -388,7 +392,8 @@ struct CommitStackView: View {
         return PlanFileRow(
             path: path,
             entry: entry,
-            isChanged: store.changedPathSet.contains(path)
+            isChanged: store.changedPathSet.contains(path),
+            part: store.partPosition(of: path, in: owner.id)
         )
         .tag(PlanRowTag.file(path))
         .padding(.leading, 24)
@@ -417,6 +422,43 @@ struct CommitStackView: View {
                     Button("Absolute") {
                         store.copyAbsolutePath(entry)
                     }
+                }
+            }
+        }
+    }
+
+    /// A commit's part of a split file. It stays where the agent put it:
+    /// you can take it out, which hands its changes to the next part, but not
+    /// drag it, since a part only makes sense in its place.
+    private func draftPartRow(_ path: String, owner: CommitDraft, number: Int) -> some View {
+        let entry = store.entry(forPlanPath: path)
+        return PlanFileRow(
+            path: path,
+            entry: entry,
+            isChanged: store.changedPathSet.contains(path),
+            part: store.partPosition(of: path, in: owner.id)
+        )
+        .tag(PlanRowTag.part(path, draft: owner.id))
+        .padding(.leading, 24)
+        .dropDestination(for: String.self) { items, _ in
+            drop(items, on: .draft(owner.id))
+        }
+        .contextMenu {
+            Button("Remove This Part") {
+                store.removePart(path, from: owner.id)
+            }
+            .help("Its changes go with the file's next part, or stay uncommitted when none follows")
+            Divider()
+            Menu("Commit \(number)") {
+                DraftActionsMenu(store: store, draftID: owner.id)
+            }
+            if let entry {
+                Divider()
+                Button("Open File") {
+                    store.openFile(entry)
+                }
+                Button("Reveal in Finder") {
+                    store.revealInFinder(entry)
                 }
             }
         }
@@ -520,10 +562,13 @@ struct CommitStackView: View {
                     if let first = store.stagedCommitEntries.first {
                         Task { await store.select(first, source: .staged) }
                     }
+                } else if let part = PlanRowTag.part(of: tag) {
+                    store.selectDraft(part.draft)
+                    Task { await store.selectPlanFile(part.path, in: part.draft) }
                 } else if let path = PlanRowTag.path(of: tag) {
                     if let owner = store.commitPlan.owner(of: path) {
                         store.selectDraft(owner.id)
-                        Task { await store.selectPlanFile(path) }
+                        Task { await store.selectPlanFile(path, in: owner.id) }
                     } else if let file = store.stagedCommitEntries.first(where: { $0.path == path }) {
                         store.selectStagedCommit()
                         Task { await store.select(file, source: .staged) }
@@ -531,7 +576,7 @@ struct CommitStackView: View {
                 } else if let id = PlanRowTag.draftID(of: tag) {
                     store.selectDraft(id)
                     if let first = store.commitPlan.draft(id: id)?.files.first {
-                        Task { await store.selectPlanFile(first) }
+                        Task { await store.selectPlanFile(first, in: id) }
                     }
                 }
             }
@@ -542,6 +587,14 @@ struct CommitStackView: View {
     /// file highlights once the selection moves to Unstaged.
     private func syncHighlight() {
         guard let path = store.selectedPath else { return }
+        if let part = store.selectedPlanPart, part.path == path,
+           let draft = store.commitPlan.draft(id: part.draft), draft.parts[path] != nil {
+            let tag = PlanRowTag.part(path, draft: part.draft)
+            if !selection.contains(tag) {
+                selection = [tag]
+            }
+            return
+        }
         let inStack = store.commitPlan.owner(of: path) != nil
             || (store.selectedDiffSource == .staged && store.stagedCommitEntries.contains { $0.path == path })
         if inStack {
@@ -549,8 +602,8 @@ struct CommitStackView: View {
             if !selection.contains(tag) {
                 selection = [tag]
             }
-        } else if selection.contains(where: { PlanRowTag.path(of: $0) != nil }) {
-            selection = selection.filter { PlanRowTag.path(of: $0) == nil }
+        } else if selection.contains(where: { PlanRowTag.path(of: $0) != nil || PlanRowTag.part(of: $0) != nil }) {
+            selection = selection.filter { PlanRowTag.path(of: $0) == nil && PlanRowTag.part(of: $0) == nil }
         }
     }
 
@@ -728,6 +781,7 @@ struct DraftActionsMenu: View {
             store.requestTagEdit(for: .draft(draftID))
         }
         Divider()
+        let wholeFiles = store.canReviseWithAI([draftID])
         Button("Write Message with AI") {
             store.improveMessage(forDraft: draftID)
         }
@@ -735,13 +789,15 @@ struct DraftActionsMenu: View {
         Button("Revise with AI…") {
             store.requestRevision(of: [draftID])
         }
-        .disabled(!aiReady)
+        .disabled(!aiReady || !wholeFiles)
         Button("Split with AI…") {
             store.requestRevision(of: [draftID], suggestion: "Split this commit into smaller commits, one per logical change.")
         }
-        .disabled(!aiReady || (draft?.files.count ?? 0) < 2)
+        .disabled(!aiReady || !wholeFiles || (draft?.files.count ?? 0) < 2)
         if !store.canUseAIForPlan {
             Text("Turn on AI in Settings > AI Commit Messages")
+        } else if !wholeFiles {
+            Text("AI works with whole files, not split ones")
         }
         Divider()
         Button("Move Up") {
@@ -792,7 +848,7 @@ struct PlanActionsMenu: View {
         Button("Rethink Planned Commits with AI…") {
             store.requestRevision(of: drafts.map(\.id))
         }
-        .disabled(!aiReady || drafts.isEmpty)
+        .disabled(!aiReady || drafts.isEmpty || !store.canReviseWithAI(drafts.map(\.id)))
         if !store.canUseAIForPlan {
             Text("Turn on AI in Settings > AI Commit Messages")
         }
@@ -866,7 +922,7 @@ struct PlanGroupHeaderRow: View {
         Button("Revise These with AI…") {
             store.requestRevision(of: drafts.map(\.id))
         }
-        .disabled(!store.canUseAIForPlan || store.isRevisingPlan || store.isApplyingPlan)
+        .disabled(!store.canUseAIForPlan || store.isRevisingPlan || store.isApplyingPlan || !store.canReviseWithAI(drafts.map(\.id)))
         Divider()
         Button("Discard These…", role: .destructive, action: onDiscard)
             .disabled(store.isApplyingPlan)
@@ -898,6 +954,24 @@ enum PlanRowTag {
 
     static func path(of tag: String) -> String? {
         tag.hasPrefix("f:") ? String(tag.dropFirst(2)) : nil
+    }
+
+    /// One commit's part of a file split across commits. The same path can
+    /// have a part in several commits, so the tag names the commit too.
+    static func part(_ path: String, draft: UUID) -> String {
+        "p:" + draft.uuidString + ":" + path
+    }
+
+    static func part(of tag: String) -> (path: String, draft: UUID)? {
+        guard tag.hasPrefix("p:") else { return nil }
+        let rest = tag.dropFirst(2)
+        guard let colon = rest.firstIndex(of: ":"), let id = UUID(uuidString: String(rest[..<colon])) else { return nil }
+        return (String(rest[rest.index(after: colon)...]), id)
+    }
+
+    /// A planned file's row: its part when the commit takes a part, else the file.
+    static func planFile(_ path: String, in draft: CommitDraft) -> String {
+        draft.parts[path] != nil ? part(path, draft: draft.id) : file(path)
     }
 
     static func draftID(of tag: String) -> UUID? {
@@ -989,6 +1063,8 @@ struct DraftHeaderRow: View {
                 return "No files"
             case .unchanged(let paths):
                 return paths.count == 1 ? "1 file no longer changed" : "\(paths.count) files no longer changed"
+            case .partsOutOfOrder:
+                return "Parts out of order"
             }
         }
         return nil
@@ -999,6 +1075,8 @@ struct PlanFileRow: View {
     let path: String
     let entry: FileStatus?
     let isChanged: Bool
+    /// Where this commit's piece sits among a split file's pieces.
+    var part: PlanPartPosition?
 
     var body: some View {
         HStack(spacing: 6) {
@@ -1014,6 +1092,17 @@ struct PlanFileRow: View {
                 .truncationMode(.middle)
                 .help(help)
             Spacer(minLength: 4)
+            if let part {
+                Text("\(part.index)/\(part.count)")
+                    .font(.system(size: 10, weight: .medium, design: .monospaced))
+                    .monospacedDigit()
+                    .padding(.horizontal, 5)
+                    .frame(minHeight: 14)
+                    .background(Capsule().fill(Color.primary.opacity(0.10)))
+                    .foregroundStyle(.secondary)
+                    .fixedSize()
+                    .help(part.help)
+            }
             if let entry, entry.isStaged, entry.hasUnstagedChanges {
                 Image(systemName: "circle.lefthalf.filled")
                     .font(.system(size: 10))
@@ -1035,7 +1124,8 @@ struct PlanFileRow: View {
     }
 
     private var help: String {
-        isChanged ? label : "\(label): no longer changed"
+        let base = isChanged ? label : "\(label): no longer changed"
+        return part.map { "\(base), \($0.help.prefix(1).lowercased() + $0.help.dropFirst())" } ?? base
     }
 
     private var badge: (letter: String, color: Color) {

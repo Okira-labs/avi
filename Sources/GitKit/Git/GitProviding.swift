@@ -347,6 +347,16 @@ public protocol GitProviding: Sendable {
     /// `git apply` of a `PartialPatch`: to the index, or to the working tree.
     func applyPatch(_ patch: String, toIndex: Bool, reverse: Bool, in repository: URL) async throws
 
+    /// The diff between two versions of `path`, each given as content or nil
+    /// for no file: what one commit of a file split across commits changes.
+    func diff(path: String, from base: Data?, to content: Data?, options: DiffOptions, in repository: URL) async throws -> FileDiff
+
+    /// The content of `path` at HEAD, or nil when HEAD does not have it.
+    func headContent(of path: String, in repository: URL) async throws -> Data?
+
+    /// The same change as `diff(path:from:to:)`, as a patch for an AI prompt.
+    func patch(path: String, from base: Data?, to content: Data?, in repository: URL) async throws -> String
+
     /// Delete `branch` on `remote` (`git push --delete -- <remote> refs/heads/<branch>`).
     func deleteRemoteBranch(named branch: String, remote: String, in repository: URL) async throws -> GitRemoteOperationResult
 
@@ -494,6 +504,18 @@ public extension GitProviding {
 
     func applyPatch(_: String, toIndex _: Bool, reverse _: Bool, in _: URL) async throws {
         throw GitError.invalidInput("Staging lines is not supported here.")
+    }
+
+    func diff(path _: String, from _: Data?, to _: Data?, options _: DiffOptions, in _: URL) async throws -> FileDiff {
+        throw GitError.invalidInput("Showing part of a file is not supported here.")
+    }
+
+    func headContent(of _: String, in _: URL) async throws -> Data? {
+        throw GitError.invalidInput("Reading files at HEAD is not supported here.")
+    }
+
+    func patch(path _: String, from _: Data?, to _: Data?, in _: URL) async throws -> String {
+        throw GitError.invalidInput("Showing part of a file is not supported here.")
     }
 
     /// Safe delete stays the default; forcing is always an explicit decision.
